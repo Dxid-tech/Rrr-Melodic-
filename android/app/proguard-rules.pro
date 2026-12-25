@@ -1,0 +1,4 @@
+-keep class com.getcapacitor.** { *; }
+-keep class app.melodic.player.** { *; }
+-keep class com.arthenica.ffmpegkit.** { *; }
+-keep class com.arthenica.smartexception.** { *; }
