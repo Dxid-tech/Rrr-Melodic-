@@ -8,8 +8,9 @@
 5. No arbitrary/shadow fields are allowed (`hasOnly` on create, `affectedKeys().hasOnly(...)` on update).
 6. Document IDs match `^[a-zA-Z0-9_\-]+$` and are bounded to 128 characters.
 7. All strings, arrays, and numbers enforce explicit type and size limits to prevent payload poisoning and Denial-of-Wallet attacks.
-8. Only `https://` URLs (or empty string) are allowed for `photoUrl`, `cover`, and `url`.
+8. Only `https://` URLs (or empty string) are allowed for `photoUrl`, `cover`, `src`, and `url`.
 9. No OAuth tokens, cookies, or secrets are stored in Firestore.
+10. Unbounded user collections (`likedTracks`, `libraryTracks`, `playlists/{playlistId}/tracks`) use owner-isolated subcollections with strict field/size validation and zero binary/blob/data URIs.
 
 ## Dirty Dozen Payloads (Must All Return PERMISSION_DENIED)
 1. **Cross-user read**: User B attempts `GET /users/userA/profile/info` -> DENIED.

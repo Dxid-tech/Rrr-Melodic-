@@ -76,8 +76,8 @@ export const StorageFoldersPanel: React.FC<StorageFoldersPanelProps> = ({
   const es = resolveLanguage(lang) === 'es';
   const isApk = isAndroidApkRuntime();
   const canPickFolder = supportsDirectoryPicker();
-  const canSaveAs = supportsSaveFilePicker();
-  const canShareFile = supportsFileShare();
+  const canSaveAs = isApk || supportsSaveFilePicker();
+  const canShareFile = isApk || supportsFileShare();
 
   const [prefs, setPrefs] = useState<StorageFolderPrefs>(() => loadStorageFolderPrefs());
   const [quota, setQuota] = useState<{ usageBytes: number; quotaBytes: number } | null>(null);
@@ -322,8 +322,8 @@ export const StorageFoldersPanel: React.FC<StorageFoldersPanelProps> = ({
             : `Backup shared: ${res.fileName}`
           : res.savedToFolder
           ? es
-            ? `Copia guardada en "${res.location}"`
-            : `Backup saved to "${res.location}"`
+            ? `Copia guardada en "${res.location}": ${res.fileName}`
+            : `Backup saved to "${res.location}": ${res.fileName}`
           : es
           ? `Copia guardada en Descargas: ${res.fileName}`
           : `Backup saved to Downloads: ${res.fileName}`
@@ -843,7 +843,13 @@ export const StorageFoldersPanel: React.FC<StorageFoldersPanelProps> = ({
                 <Download className="w-4 h-4 shrink-0" />
                 <div className="min-w-0">
                   <p className="font-bold">
-                    {es ? 'Guardar en Descargas' : 'Save to Downloads'}
+                    {isApk
+                      ? es
+                        ? 'Guardar en Descargas/Melodic'
+                        : 'Save to Downloads/Melodic'
+                      : es
+                      ? 'Guardar en Descargas'
+                      : 'Save to Downloads'}
                   </p>
                   <p
                     className={`text-[11px] ${
@@ -852,7 +858,13 @@ export const StorageFoldersPanel: React.FC<StorageFoldersPanelProps> = ({
                         : 'text-zinc-400'
                     }`}
                   >
-                    {es ? 'Descarga directa con ese nombre' : 'Direct download with that name'}
+                    {isApk
+                      ? es
+                        ? 'Se guarda real en la carpeta Descargas/Melodic del móvil'
+                        : 'Saves directly to Downloads/Melodic on your device'
+                      : es
+                      ? 'Descarga directa con ese nombre'
+                      : 'Direct download with that name'}
                   </p>
                 </div>
               </button>

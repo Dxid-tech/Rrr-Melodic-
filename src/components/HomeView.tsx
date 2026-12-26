@@ -1376,14 +1376,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
         {/* Floating Top-Left Brand Logo & Wordmark */}
         <div className="absolute top-[max(0.9rem,calc(var(--safe-top)+0.55rem))] left-4 sm:left-8 z-30 pointer-events-none flex items-center gap-2.5 drop-shadow-[0_2px_14px_rgba(0,0,0,0.85)]">
-          <span
-            className="mix-neon-card !rounded-xl w-9 h-9 flex items-center justify-center shrink-0"
-            style={{ ['--mix-delay' as string]: '0s' }}
-          >
-            <span className="mix-neon-border-layer" aria-hidden="true">
-              <span className="mix-neon-ring" />
+          <span className="melodic-vinyl-badge w-10 h-10">
+            <span className="melodic-vinyl-ring" aria-hidden="true" />
+            <span className="melodic-vinyl-inner flex items-center justify-center">
+              <MelodicBrandMark className="w-full h-full rounded-full" />
             </span>
-            <MelodicBrandMark className="relative z-[1] w-[32px] h-[32px] rounded-[10px]" />
           </span>
           <span className="font-display text-[19px] sm:text-xl font-extrabold tracking-tight text-white">
             Melodic

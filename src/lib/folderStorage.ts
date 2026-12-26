@@ -1,4 +1,10 @@
 import { loadKv, saveKv, listOfflineDownloadEntries, getOfflineDownloadBlob } from './storage';
+import {
+  isAndroidApkRuntime,
+  saveAndroidBackupFile,
+  saveAndroidBackupWithPicker,
+  shareAndroidBackupFile,
+} from './androidBridge';
 import type { Track } from '../types';
 
 export type StorageFolderSlot = 'cache' | 'backup';
@@ -307,6 +313,96 @@ export async function saveBackupToPickedDestination(
   const fileName = ensureJsonFileName(requestedFileName);
   try {
     const jsonText = safeJsonStringify(data, 2);
+
+    // On Android APK, WebView <a download="blob:..."> silently fails; use real native Android storage/SAF/FileProvider
+    if (isAndroidApkRuntime()) {
+      if (mode === 'save_as' || mode === 'folder') {
+        const res = await saveAndroidBackupWithPicker(fileName, jsonText);
+        if (res.cancelled) {
+          return {
+            ok: false,
+            cancelled: true,
+            savedToFolder: false,
+            mode,
+            location: '',
+            fileName,
+          };
+        }
+        if (res.ok) {
+          saveStorageFolderPrefs({
+            lastBackupAt: Date.now(),
+            lastBackupFileName: res.fileName,
+            lastBackupLocation: res.location,
+          });
+          return {
+            ok: true,
+            savedToFolder: true,
+            mode: 'save_as',
+            location: res.location,
+            fileName: res.fileName,
+          };
+        }
+        return {
+          ok: false,
+          savedToFolder: false,
+          mode,
+          location: '',
+          fileName,
+          error: res.error || 'No se pudo abrir el selector en Android',
+        };
+      }
+
+      if (mode === 'share') {
+        const res = await shareAndroidBackupFile(fileName, jsonText);
+        if (res.ok) {
+          saveStorageFolderPrefs({
+            lastBackupAt: Date.now(),
+            lastBackupFileName: res.fileName,
+            lastBackupLocation: 'Compartido',
+          });
+          return {
+            ok: true,
+            savedToFolder: true,
+            mode: 'share',
+            location: 'Sistema',
+            fileName: res.fileName,
+          };
+        }
+        return {
+          ok: false,
+          savedToFolder: false,
+          mode: 'share',
+          location: '',
+          fileName,
+          error: res.error || 'No se pudo compartir la copia',
+        };
+      }
+
+      const nativeDl = await saveAndroidBackupFile(fileName, jsonText);
+      if (nativeDl.ok) {
+        saveStorageFolderPrefs({
+          lastBackupAt: Date.now(),
+          lastBackupFileName: nativeDl.fileName,
+          lastBackupLocation: nativeDl.location || 'Descargas/Melodic',
+        });
+        return {
+          ok: true,
+          savedToFolder: true,
+          mode: 'download',
+          location: nativeDl.location || 'Descargas/Melodic',
+          fileName: nativeDl.fileName,
+        };
+      }
+      return {
+        ok: false,
+        savedToFolder: false,
+        mode: 'download',
+        location: '',
+        fileName,
+        error: nativeDl.error || 'No se pudo guardar en Descargas/Melodic',
+      };
+    }
+
     const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
 
     if (mode === 'save_as' && supportsSaveFilePicker()) {
@@ -430,6 +526,30 @@ export async function saveBackupWithFolderSupport(
   try {
     const safeName = ensureJsonFileName(fileName);
     const jsonText = safeJsonStringify(data, 2);
+
+    // On Android APK, write directly into public Downloads/Melodic/ via MediaStore
+    if (isAndroidApkRuntime()) {
+      const res = await saveAndroidBackupFile(safeName, jsonText);
+      if (res.ok) {
+        saveStorageFolderPrefs({
+          lastBackupAt: Date.now(),
+          lastBackupFileName: res.fileName,
+          lastBackupLocation: res.location || 'Descargas/Melodic',
+        });
+        return {
+          savedToFolder: true,
+          location: res.location || 'Descargas/Melodic',
+          fileName: res.fileName,
+        };
+      }
+      return {
+        savedToFolder: false,
+        location: '',
+        fileName: safeName,
+        error: res.error || 'No se pudo guardar la copia en Android',
+      };
+    }
+
     const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
 
     // Prefer saved backup folder if configured and accessible

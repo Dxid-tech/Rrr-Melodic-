@@ -124,7 +124,7 @@
         },
         "trackCount": {
           "type": "integer",
-          "description": "Number of synced tracks in the playlist."
+          "description": "Number of synced tracks in the playlist (stored in the tracks subcollection)."
         },
         "created": {
           "type": "integer",
@@ -132,7 +132,7 @@
         },
         "tracks": {
           "type": "array",
-          "description": "Compact track snapshots without binary/data blobs (max 200)."
+          "description": "Legacy inline track snapshots (max 200; kept empty when tracks live in the tracks subcollection)."
         },
         "createdAt": {
           "type": "string",
@@ -152,6 +152,207 @@
         "trackCount",
         "created",
         "tracks",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserTrack": {
+      "title": "UserTrack",
+      "description": "Compact track metadata document for unlimited liked tracks and synced music library subcollections.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "trackId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Original Melodic track identifier."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Track title."
+        },
+        "artist": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Track artist."
+        },
+        "album": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Optional album name."
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["youtube", "soundcloud", "spotify", "deezer", "vk", "yandex", "radio", "local"],
+          "description": "Source music platform."
+        },
+        "duration": {
+          "type": "integer",
+          "description": "Duration in seconds (0..864000)."
+        },
+        "src": {
+          "type": "string",
+          "maxLength": 600,
+          "pattern": "^(https://.*|)$",
+          "description": "HTTPS stream URL or empty string (no blob/data URIs)."
+        },
+        "cover": {
+          "type": "string",
+          "maxLength": 600,
+          "pattern": "^(https://.*|)$",
+          "description": "Optional HTTPS cover artwork URL."
+        },
+        "youtubeId": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Optional YouTube video ID."
+        },
+        "genre": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Optional genre label."
+        },
+        "year": {
+          "type": "string",
+          "maxLength": 12,
+          "description": "Optional release year."
+        },
+        "addedAt": {
+          "type": "integer",
+          "description": "Optional client epoch ms when added."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "trackId",
+        "title",
+        "artist",
+        "platform",
+        "duration",
+        "src",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserPlaylistTrack": {
+      "title": "UserPlaylistTrack",
+      "description": "Ordered track document stored under a playlist's tracks subcollection for unlimited playlist size.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "trackId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Original Melodic track identifier."
+        },
+        "position": {
+          "type": "integer",
+          "description": "Zero-based order index inside the playlist."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Track title."
+        },
+        "artist": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Track artist."
+        },
+        "album": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Optional album name."
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["youtube", "soundcloud", "spotify", "deezer", "vk", "yandex", "radio", "local"],
+          "description": "Source music platform."
+        },
+        "duration": {
+          "type": "integer",
+          "description": "Duration in seconds (0..864000)."
+        },
+        "src": {
+          "type": "string",
+          "maxLength": 600,
+          "pattern": "^(https://.*|)$",
+          "description": "HTTPS stream URL or empty string."
+        },
+        "cover": {
+          "type": "string",
+          "maxLength": 600,
+          "pattern": "^(https://.*|)$",
+          "description": "Optional HTTPS cover artwork URL."
+        },
+        "youtubeId": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Optional YouTube video ID."
+        },
+        "genre": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Optional genre label."
+        },
+        "year": {
+          "type": "string",
+          "maxLength": 12,
+          "description": "Optional release year."
+        },
+        "addedAt": {
+          "type": "integer",
+          "description": "Optional client epoch ms when added."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "trackId",
+        "position",
+        "title",
+        "artist",
+        "platform",
+        "duration",
+        "src",
         "createdAt",
         "updatedAt"
       ]
@@ -345,6 +546,18 @@
     "/users/{userId}/playlists/{playlistId}": {
       "schema": { "$ref": "#/entities/UserPlaylist" },
       "description": "Owner-only synced playlists subcollection."
+    },
+    "/users/{userId}/playlists/{playlistId}/tracks/{trackId}": {
+      "schema": { "$ref": "#/entities/UserPlaylistTrack" },
+      "description": "Owner-only ordered playlist tracks subcollection for unlimited playlist size."
+    },
+    "/users/{userId}/likedTracks/{trackId}": {
+      "schema": { "$ref": "#/entities/UserTrack" },
+      "description": "Owner-only unlimited liked tracks subcollection."
+    },
+    "/users/{userId}/libraryTracks/{trackId}": {
+      "schema": { "$ref": "#/entities/UserTrack" },
+      "description": "Owner-only unlimited synced music library tracks subcollection."
     },
     "/users/{userId}/settings/{docId}": {
       "schema": { "$ref": "#/entities/UserSettings" },

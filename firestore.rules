@@ -77,9 +77,32 @@ service cloud.firestore {
         && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
         && data.desc is string && data.desc.size() <= 500
-        && data.trackCount is int && data.trackCount >= 0 && data.trackCount <= 1000
+        && data.trackCount is int && data.trackCount >= 0 && data.trackCount <= 1000000
         && data.created is int && data.created >= 0
         && isBoundedTrackList(data.tracks, 200)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserTrackFields(data, userId) {
+      return data.ownerId is string
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && data.ownerId.size() >= 1
+        && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.trackId is string && data.trackId.size() >= 1 && data.trackId.size() <= 160
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.artist is string && data.artist.size() >= 1 && data.artist.size() <= 160
+        && (!('album' in data) || (data.album is string && data.album.size() <= 160))
+        && data.platform in ['youtube', 'soundcloud', 'spotify', 'deezer', 'vk', 'yandex', 'radio', 'local']
+        && data.duration is int && data.duration >= 0 && data.duration <= 864000
+        && isHttpsOrEmpty(data.src, 600)
+        && (!('cover' in data) || isHttpsOrEmpty(data.cover, 600))
+        && (!('youtubeId' in data) || (data.youtubeId is string && data.youtubeId.size() <= 40))
+        && (!('genre' in data) || (data.genre is string && data.genre.size() <= 60))
+        && (!('year' in data) || (data.year is string && data.year.size() <= 12))
+        && (!('addedAt' in data) || (data.addedAt is int && data.addedAt >= 0))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -162,6 +185,68 @@ service cloud.firestore {
       allow delete: if isOwner(userId) && isValidId(userId) && docId == 'info';
     }
 
+    // ---- User Unlimited Liked Tracks ----
+    match /users/{userId}/likedTracks/{trackId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(trackId);
+      allow list: if isOwner(userId) && isValidId(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidId(trackId)
+        && incoming().keys().hasAll([
+          'ownerId', 'trackId', 'title', 'artist', 'platform', 'duration', 'src', 'createdAt', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'ownerId', 'trackId', 'title', 'artist', 'album', 'platform', 'duration',
+          'src', 'cover', 'youtubeId', 'genre', 'year', 'addedAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidUserTrackFields(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidId(trackId)
+        && isValidUserTrackFields(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'trackId', 'title', 'artist', 'album', 'platform', 'duration',
+          'src', 'cover', 'youtubeId', 'genre', 'year', 'addedAt', 'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isValidId(userId) && isValidId(trackId);
+    }
+
+    // ---- User Unlimited Synced Music Library ----
+    match /users/{userId}/libraryTracks/{trackId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(trackId);
+      allow list: if isOwner(userId) && isValidId(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidId(trackId)
+        && incoming().keys().hasAll([
+          'ownerId', 'trackId', 'title', 'artist', 'platform', 'duration', 'src', 'createdAt', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'ownerId', 'trackId', 'title', 'artist', 'album', 'platform', 'duration',
+          'src', 'cover', 'youtubeId', 'genre', 'year', 'addedAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidUserTrackFields(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidId(trackId)
+        && isValidUserTrackFields(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'trackId', 'title', 'artist', 'album', 'platform', 'duration',
+          'src', 'cover', 'youtubeId', 'genre', 'year', 'addedAt', 'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isValidId(userId) && isValidId(trackId);
+    }
+
     // ---- User Synced Playlists ----
     match /users/{userId}/playlists/{playlistId} {
       allow get: if isOwner(userId) && isValidId(userId) && isValidId(playlistId);
@@ -189,6 +274,41 @@ service cloud.firestore {
           'name', 'desc', 'trackCount', 'created', 'tracks', 'updatedAt'
         ]);
       allow delete: if isOwner(userId) && isValidId(userId) && isValidId(playlistId);
+
+      // ---- Unlimited Ordered Tracks Inside Each Playlist ----
+      match /tracks/{trackId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(playlistId) && isValidId(trackId);
+        allow list: if isOwner(userId) && isValidId(userId) && isValidId(playlistId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(playlistId)
+          && isValidId(trackId)
+          && incoming().keys().hasAll([
+            'ownerId', 'trackId', 'position', 'title', 'artist', 'platform', 'duration', 'src', 'createdAt', 'updatedAt'
+          ])
+          && incoming().keys().hasOnly([
+            'ownerId', 'trackId', 'position', 'title', 'artist', 'album', 'platform', 'duration',
+            'src', 'cover', 'youtubeId', 'genre', 'year', 'addedAt', 'createdAt', 'updatedAt'
+          ])
+          && isValidUserTrackFields(incoming(), userId)
+          && incoming().position is int && incoming().position >= 0 && incoming().position <= 1000000
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(playlistId)
+          && isValidId(trackId)
+          && isValidUserTrackFields(incoming(), userId)
+          && incoming().position is int && incoming().position >= 0 && incoming().position <= 1000000
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'trackId', 'position', 'title', 'artist', 'album', 'platform', 'duration',
+            'src', 'cover', 'youtubeId', 'genre', 'year', 'addedAt', 'updatedAt'
+          ]);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(playlistId) && isValidId(trackId);
+      }
     }
 
     // ---- User Synced Settings (Non-Sensitive Preferences Only) ----

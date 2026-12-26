@@ -156,6 +156,7 @@ import { MetrolistSettingsPanel } from './settings/MetrolistSettingsPanel';
 import { fetchMetrolistStatus, type MetrolistSessionStatus } from '../lib/metrolistLibrary';
 import {
   DEFAULT_APK_API_ORIGIN,
+  isValidOriginUrl,
   checkAndroidBatteryOptimizationIgnored,
   checkAndroidMediaPermissions,
   ensureAndroidAllMediaPermissions,
@@ -3965,49 +3966,78 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </p>
             </div>
 
-            <div className="rounded-2xl bg-zinc-900/70 border border-white/10 p-4 space-y-3">
-              <div>
-                <p className="text-sm font-semibold text-white">
-                  {es ? 'Servidor API para APK compilado' : 'API Server for compiled APK'}
-                </p>
-                <p className="text-xs text-zinc-400 mt-0.5">
-                  {es
-                    ? 'Dentro del APK instalado en Android, las búsquedas, emisoras y proxy de streaming se conectan a este servidor.'
-                    : 'Inside the installed Android APK, search, radio, and stream proxy requests route to this host.'}
-                </p>
-              </div>
-              <input
-                type="url"
-                value={draftApiOrigin}
-                onChange={(e) => setDraftApiOrigin(e.target.value)}
-                placeholder={DEFAULT_APK_API_ORIGIN}
-                className="w-full px-3.5 py-2.5 rounded-xl bg-black/50 border border-white/10 text-xs text-white focus:outline-none focus:border-amber-500"
-              />
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const saved = setAndroidApiOrigin(draftApiOrigin);
-                    setDraftApiOrigin(saved);
-                    onToast(es ? 'Servidor API del APK actualizado' : 'APK API server updated');
-                  }}
-                  className="px-4 py-2 rounded-xl bg-amber-500 text-black text-xs font-bold hover:bg-amber-400 transition"
-                >
-                  {es ? 'Guardar URL' : 'Save URL'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const reset = setAndroidApiOrigin('');
-                    setDraftApiOrigin(reset);
-                    onToast(es ? 'URL por defecto restaurada' : 'Default URL restored');
-                  }}
-                  className="px-4 py-2 rounded-xl bg-white/10 text-zinc-200 text-xs font-semibold hover:bg-white/15 transition"
-                >
-                  {es ? 'Restaurar' : 'Reset'}
-                </button>
-              </div>
-            </div>
+            {(() => {
+              const trimmedDraft = draftApiOrigin.trim();
+              const isDraftValid = !trimmedDraft || isValidOriginUrl(trimmedDraft);
+              return (
+                <div className="rounded-2xl bg-zinc-900/70 border border-white/10 p-4 space-y-3">
+                  <div>
+                    <p className="text-sm font-semibold text-white">
+                      {es ? 'Servidor API para APK compilado' : 'API Server for compiled APK'}
+                    </p>
+                    <p className="text-xs text-zinc-400 mt-0.5 leading-relaxed">
+                      {es
+                        ? 'Solo dirección web (URL) del servidor para búsquedas y streaming. NO pongas tu contraseña de Google aquí.'
+                        : 'Server web address (URL) only for search and streaming. Do NOT enter your Google password here.'}
+                    </p>
+                  </div>
+                  <input
+                    type="url"
+                    inputMode="url"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    value={draftApiOrigin}
+                    onChange={(e) => setDraftApiOrigin(e.target.value)}
+                    placeholder={DEFAULT_APK_API_ORIGIN}
+                    className={`w-full px-3.5 py-2.5 rounded-xl bg-black/50 border text-xs text-white focus:outline-none ${
+                      isDraftValid
+                        ? 'border-white/10 focus:border-amber-500'
+                        : 'border-rose-500/70 focus:border-rose-400'
+                    }`}
+                  />
+                  {!isDraftValid && (
+                    <div className="rounded-xl bg-rose-500/12 border border-rose-500/35 px-3 py-2 text-[11px] text-rose-200 leading-relaxed">
+                      {es
+                        ? 'Esto no es una URL de servidor válida. Si pegaste tu contraseña de Google por error, pulsa "Restaurar" para volver al servidor oficial de Melodic.'
+                        : 'This is not a valid server URL. If you pasted a password by mistake, tap "Reset" to restore the official Melodic server.'}
+                    </div>
+                  )}
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (trimmedDraft && !isValidOriginUrl(trimmedDraft)) {
+                          onToast(
+                            es
+                              ? 'URL inválida. No pongas tu contraseña; pulsa Restaurar.'
+                              : 'Invalid URL. Do not enter a password; tap Reset.'
+                          );
+                          return;
+                        }
+                        const saved = setAndroidApiOrigin(trimmedDraft);
+                        setDraftApiOrigin(saved);
+                        onToast(es ? 'Servidor API del APK actualizado' : 'APK API server updated');
+                      }}
+                      className="px-4 py-2 rounded-xl bg-amber-500 text-black text-xs font-bold hover:bg-amber-400 transition"
+                    >
+                      {es ? 'Guardar URL' : 'Save URL'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const reset = setAndroidApiOrigin('');
+                        setDraftApiOrigin(reset);
+                        onToast(es ? 'URL por defecto restaurada' : 'Default URL restored');
+                      }}
+                      className="px-4 py-2 rounded-xl bg-white/10 text-zinc-200 text-xs font-semibold hover:bg-white/15 transition"
+                    >
+                      {es ? 'Restaurar' : 'Reset'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
 
             <div className="rounded-2xl bg-zinc-900/70 border border-white/10 p-4 space-y-3">
               <div>

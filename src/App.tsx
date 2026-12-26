@@ -87,6 +87,7 @@ import {
   onAndroidIncomingUrl,
   openYouTubeVideo,
   scanAndroidDeviceAudio,
+  pickAndroidBackupFile,
 } from './lib/androidBridge';
 import { saveCustomTrackLyrics } from './lib/lyrics';
 import {
@@ -145,9 +146,12 @@ import { getQuotaExceededMessage, isQuotaExceededError, testConnection } from '.
 import {
   deleteCloudPlaylist,
   loadCloudUserData,
+  removeCloudLikedTrack,
   resetCloudSyncCache,
   saveCloudProfile,
   saveCloudSettings,
+  syncCloudLibraryTracks,
+  syncCloudLikedTracks,
   syncCloudPlaylists,
   syncCloudSubscriptions,
 } from './lib/cloudSync';
@@ -1663,6 +1667,35 @@ export default function App() {
           if (typeof cs.eqEnabled === 'boolean') setEqEnabled(cs.eqEnabled);
           if (cs.eqPreset) setEqPreset(cs.eqPreset);
         }
+        if (cloud.libraryTracks.length || cloud.likedTracks.length) {
+          const incomingTracks = [...cloud.likedTracks, ...cloud.libraryTracks];
+          setImportedTracks((prev) => {
+            const byId = new Map<string, Track>();
+            const byYt = new Set<string>();
+            for (const t of prev) {
+              byId.set(t.id, t);
+              if (t.youtubeId) byYt.add(t.youtubeId);
+            }
+            const added: Track[] = [];
+            for (const ct of incomingTracks) {
+              if (byId.has(ct.id)) continue;
+              if (ct.youtubeId && byYt.has(ct.youtubeId)) continue;
+              byId.set(ct.id, ct);
+              if (ct.youtubeId) byYt.add(ct.youtubeId);
+              added.push(ct);
+            }
+            if (!added.length) return prev;
+            return [...prev, ...added];
+          });
+          if (cloud.likedTracks.length) {
+            setLikedTrackIds((prev) => {
+              const next = new Set(prev);
+              for (const lt of cloud.likedTracks) next.add(lt.id);
+              writeStorage('melodic_liked_ids', JSON.stringify([...next]));
+              return next;
+            });
+          }
+        }
         if (cloud.playlists.length) {
           setPlaylists((prev) => {
             const byId = new Map<string, Playlist>();
@@ -1756,6 +1789,19 @@ export default function App() {
           },
           force
         );
+        const likedMap = new Map<string, Track>();
+        for (const t of allTracks) {
+          if (likedTrackIds.has(t.id) && !likedMap.has(t.id)) {
+            likedMap.set(t.id, t);
+          }
+        }
+        for (const t of importedTracks) {
+          if (likedTrackIds.has(t.id) && !likedMap.has(t.id)) {
+            likedMap.set(t.id, t);
+          }
+        }
+        await syncCloudLikedTracks(uid, [...likedMap.values()], force);
+        await syncCloudLibraryTracks(uid, importedTracks, force);
         await syncCloudPlaylists(uid, playlists, force);
         await syncCloudSubscriptions(uid, subscriptions, force);
         setCloudSyncStatus('synced');
@@ -1774,6 +1820,7 @@ export default function App() {
     },
     [
       accentColor,
+      allTracks,
       continueQueue,
       displaySettings.disableTabletLayout,
       displaySettings.reduceEffects,
@@ -1785,6 +1832,7 @@ export default function App() {
       hiddenAlbumKeys,
       hiddenTrackIds,
       homeSourceFilter,
+      importedTracks,
       infinityQueue,
       insertPos,
       lang,
@@ -3247,14 +3295,15 @@ export default function App() {
 
   const toggleLike = useCallback(
     (track: Track) => {
+      let nowLiked = false;
       setLikedTrackIds((prev) => {
         const next = new Set(prev);
-        const liked = !next.has(track.id);
-        if (liked) next.add(track.id);
+        nowLiked = !next.has(track.id);
+        if (nowLiked) next.add(track.id);
         else next.delete(track.id);
         localStorage.setItem('melodic_liked_ids', JSON.stringify([...next]));
         showToast(
-          liked
+          nowLiked
             ? resolveLanguage(lang) === 'es'
               ? 'Añadido a favoritos'
               : 'Added to favorites'
@@ -3264,8 +3313,11 @@ export default function App() {
         );
         return next;
       });
+      if (firebaseUid && !nowLiked) {
+        void removeCloudLikedTrack(firebaseUid, track.id).catch(() => {});
+      }
     },
-    [lang, showToast]
+    [firebaseUid, lang, showToast]
   );
 
   const createPlaylist = useCallback(
@@ -7084,6 +7136,30 @@ export default function App() {
     }
   };
 
+  const handleRestoreBackupText = (decoded: string, fileName: string) => {
+    const es = resolveLanguage(lang) === 'es';
+    try {
+      const clean = stripJsonBom(decoded);
+      if (!clean.trim()) {
+        showToast(es ? 'El archivo de copia está vacío' : 'Backup file is empty');
+        return;
+      }
+      const parsed: unknown = JSON.parse(clean);
+      const ok = applyBackupPayload(parsed, derivePlaylistNameFromFile(fileName, 'Imported Playlist'));
+      if (!ok) {
+        showToast(
+          es
+            ? 'Archivo de copia inválido o sin datos de Melodic'
+            : 'Invalid backup file or missing Melodic data'
+        );
+        return;
+      }
+      showToast(es ? 'Copia restaurada' : 'Backup restored');
+    } catch {
+      showToast(es ? 'Archivo de copia inválido' : 'Invalid backup file');
+    }
+  };
+
   const handleRestoreBackupFile = (file: File) => {
     const es = resolveLanguage(lang) === 'es';
     const reader = new FileReader();
@@ -7091,27 +7167,28 @@ export default function App() {
       showToast(es ? 'No se pudo leer el archivo de copia' : 'Could not read backup file');
     };
     reader.onload = (e) => {
-      try {
-        const rawResult = e.target?.result;
-        const decoded =
-          rawResult instanceof ArrayBuffer ? decodePlaylistBuffer(rawResult) : String(rawResult || '');
-        const clean = stripJsonBom(decoded);
-        if (!clean.trim()) {
-          showToast(es ? 'El archivo de copia está vacío' : 'Backup file is empty');
-          return;
-        }
-        const parsed: unknown = JSON.parse(clean);
-        const ok = applyBackupPayload(parsed, derivePlaylistNameFromFile(file.name, 'Imported Playlist'));
-        if (!ok) {
-          showToast(es ? 'Archivo de copia inválido o sin datos de Melodic' : 'Invalid backup file or missing Melodic data');
-          return;
-        }
-        showToast(es ? 'Copia restaurada' : 'Backup restored');
-      } catch {
-        showToast(es ? 'Archivo de copia inválido' : 'Invalid backup file');
-      }
+      const rawResult = e.target?.result;
+      const decoded =
+        rawResult instanceof ArrayBuffer ? decodePlaylistBuffer(rawResult) : String(rawResult || '');
+      handleRestoreBackupText(decoded, file.name);
     };
     reader.readAsArrayBuffer(file);
+  };
+
+  const handleTriggerRestoreBackup = () => {
+    if (isAndroidApkRuntime()) {
+      void pickAndroidBackupFile().then((res) => {
+        if (res.cancelled) return;
+        if (!res.error) {
+          handleRestoreBackupText(res.content || '', res.fileName || 'Melodic_Backup.json');
+          return;
+        }
+        // Fallback to WebView file input on older APK shells that lack pickBackupFile
+        restoreBackupRef.current?.click();
+      });
+      return;
+    }
+    restoreBackupRef.current?.click();
   };
 
   const handleRescanLibrary = useCallback(() => {
@@ -7797,7 +7874,7 @@ export default function App() {
       <input
         ref={restoreBackupRef}
         type="file"
-        accept=".json,.txt,application/json,text/plain"
+        accept=".json,.txt,text/plain,*/*"
         className="hidden"
         onChange={(e) => {
           if (e.target.files?.[0]) handleRestoreBackupFile(e.target.files[0]);
@@ -7958,14 +8035,11 @@ export default function App() {
             aria-label="Melodic"
             className="w-full pt-3 mt-1 border-t border-white/[0.08] px-2 flex items-center gap-2.5 text-left transition-opacity hover:opacity-100 opacity-95"
           >
-            <span
-              className="mix-neon-card !rounded-xl w-9 h-9 flex items-center justify-center shrink-0"
-              style={{ ['--mix-delay' as string]: '-0.4s' }}
-            >
-              <span className="mix-neon-border-layer" aria-hidden="true">
-                <span className="mix-neon-ring" />
+            <span className="melodic-vinyl-badge w-10 h-10">
+              <span className="melodic-vinyl-ring" aria-hidden="true" />
+              <span className="melodic-vinyl-inner flex items-center justify-center">
+                <MelodicBrandMark className="w-full h-full rounded-full" />
               </span>
-              <MelodicBrandMark className="relative z-[1] w-[32px] h-[32px] rounded-[10px] shrink-0" />
             </span>
             <span className="font-display text-base font-bold tracking-tight text-white">
               Melodic
@@ -8900,7 +8974,7 @@ export default function App() {
               }}
               onExportData={handleExportData}
               onBuildBackupData={buildBackupData}
-              onTriggerRestoreBackup={() => restoreBackupRef.current?.click()}
+              onTriggerRestoreBackup={handleTriggerRestoreBackup}
               onTriggerFileImport={() => fileImportRef.current?.click()}
               onOpenLinkImport={() => setActiveSheet('importLink')}
               onTriggerAudioImport={() => audioImportRef.current?.click()}
@@ -9373,14 +9447,11 @@ export default function App() {
                   displaySettings.slimNavBar ? 'min-h-[46px]' : 'min-h-[56px]'
                 } w-full min-w-0 px-0.5 flex flex-col items-center justify-center gap-0.5 transition-transform active:scale-95 touch-manipulation`}
               >
-                <span
-                  className="mix-neon-card !rounded-xl flex items-center justify-center pointer-events-none w-8 h-8"
-                  style={{ ['--mix-delay' as string]: '-0.8s' }}
-                >
-                  <span className="mix-neon-border-layer" aria-hidden="true">
-                    <span className="mix-neon-ring" />
+                <span className="melodic-vinyl-badge w-8 h-8 pointer-events-none">
+                  <span className="melodic-vinyl-ring" aria-hidden="true" />
+                  <span className="melodic-vinyl-inner flex items-center justify-center">
+                    <MelodicBrandMark className="w-full h-full rounded-full pointer-events-none" />
                   </span>
-                  <MelodicBrandMark className="relative z-[1] w-[28px] h-[28px] rounded-[10px] shrink-0 pointer-events-none" />
                 </span>
                 <span
                   className="font-display text-[10.5px] leading-none font-bold tracking-tight truncate max-w-full px-0.5 pointer-events-none"

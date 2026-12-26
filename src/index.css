@@ -269,6 +269,67 @@ button.mix-neon-card:active {
   display: none;
 }
 
+/* Circular spinning vinyl edge border for the Melodic logo (follows dynamic --accent color) */
+.melodic-vinyl-badge {
+  position: relative;
+  border-radius: 9999px;
+  padding: 2.5px;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  isolation: isolate;
+  background: #09090b;
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.08),
+    0 0 14px -2px color-mix(in srgb, var(--accent) 55%, transparent),
+    0 4px 12px rgba(0, 0, 0, 0.65);
+}
+
+.melodic-vinyl-ring {
+  position: absolute;
+  inset: -45%;
+  border-radius: 9999px;
+  pointer-events: none;
+  z-index: 0;
+  will-change: transform;
+  background: conic-gradient(
+    from 0deg,
+    var(--accent) 0deg,
+    color-mix(in srgb, var(--accent) 85%, #ffffff) 26deg,
+    var(--accent) 52deg,
+    color-mix(in srgb, var(--accent) 22%, #09090d) 98deg,
+    #111116 142deg,
+    color-mix(in srgb, var(--accent) 45%, #0a0a0d) 172deg,
+    var(--accent) 202deg,
+    color-mix(in srgb, var(--accent) 85%, #ffffff) 224deg,
+    var(--accent) 248deg,
+    color-mix(in srgb, var(--accent) 18%, #09090d) 304deg,
+    #101015 332deg,
+    var(--accent) 360deg
+  );
+  animation: vinyl-spin 4.5s linear infinite;
+}
+
+.melodic-vinyl-inner {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  border-radius: 9999px;
+  overflow: hidden;
+  padding: 1px;
+  background: radial-gradient(circle, #0b0b0e 60%, rgba(0, 0, 0, 0.95) 100%);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 28%, rgba(255, 255, 255, 0.08));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .melodic-vinyl-ring {
+    animation: vinyl-spin 18s linear infinite;
+  }
+}
+
 .mix-neon-inner {
   position: relative;
   z-index: 1;

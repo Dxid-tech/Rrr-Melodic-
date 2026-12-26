@@ -1,8 +1,8 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
-import type { Track } from '../types.ts';
+import type { Track } from '../types';
 
 export const DEFAULT_APK_API_ORIGIN =
-  'https://ais-pre-nhs2noimlsksotfsobhztf-585583281521.europe-west2.run.app';
+  'https://ais-pre-6s6sumfwid7eowoplwyo7c-1041445951080.europe-west2.run.app';
 
 const API_ORIGIN_KEY = 'melodic_api_origin';
 let bridgeInitialized = false;
@@ -236,19 +236,32 @@ interface MelodicAudioNativePlugin {
     imageBase64?: string;
     fileName?: string;
   }): Promise<{ shared?: boolean; withImage?: boolean; error?: string }>;
-  stopPlayback(): Promise<void>;
-  getAppProtectionStatus?(): Promise<{
-    protected?: boolean;
-    obfuscated?: boolean;
-    signatureValid?: boolean;
-    packageValid?: boolean;
-    debuggable?: boolean;
-    debuggerDetected?: boolean;
-    hookDetected?: boolean;
-    tampered?: boolean;
-    certSha256Prefix?: string;
-    mode?: string;
+  saveBackupFile(options: {
+    fileName: string;
+    content: string;
+  }): Promise<{ ok?: boolean; fileName?: string; location?: string; uri?: string; error?: string }>;
+  saveBackupWithPicker(options: {
+    fileName: string;
+    content: string;
+  }): Promise<{
+    ok?: boolean;
+    cancelled?: boolean;
+    fileName?: string;
+    location?: string;
+    uri?: string;
+    error?: string;
   }>;
+  shareBackupFile(options: {
+    fileName: string;
+    content: string;
+  }): Promise<{ ok?: boolean; fileName?: string; error?: string }>;
+  pickBackupFile(): Promise<{
+    cancelled?: boolean;
+    fileName?: string;
+    content?: string;
+    error?: string;
+  }>;
+  stopPlayback(): Promise<void>;
   addListener(
     eventName: 'mediaAction',
     listenerFunc: (event: NativeMediaActionEvent) => void
@@ -360,13 +373,30 @@ export function normalizeOriginUrl(raw: string): string {
   return `https://${trimmed}`;
 }
 
-const STALE_API_ORIGIN_RE = /ais-pre-ylnzeeqm6eayt2v5277cpi-104144595108/i;
+export function isValidOriginUrl(raw: string): boolean {
+  const normalized = normalizeOriginUrl(raw);
+  if (!normalized) return false;
+  try {
+    const parsed = new URL(normalized);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    if (parsed.username || parsed.password) return false;
+    const host = parsed.hostname;
+    if (!host || /\s/.test(host) || host.includes('*')) return false;
+    if (host === 'localhost') return true;
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return true;
+    if (!host.includes('.')) return false;
+    if (!/^[a-zA-Z0-9.-]+$/.test(host)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export function hasCustomAndroidApiOrigin(): boolean {
   try {
     const saved = localStorage.getItem(API_ORIGIN_KEY)?.trim() || '';
     if (!saved) return false;
-    if (STALE_API_ORIGIN_RE.test(saved)) {
+    if (!isValidOriginUrl(saved)) {
       localStorage.removeItem(API_ORIGIN_KEY);
       return false;
     }
@@ -380,12 +410,11 @@ export function getAndroidApiOrigin(): string {
   try {
     const saved = localStorage.getItem(API_ORIGIN_KEY);
     if (saved) {
-      if (STALE_API_ORIGIN_RE.test(saved)) {
-        localStorage.removeItem(API_ORIGIN_KEY);
-      } else {
-        const normalized = normalizeOriginUrl(saved);
-        if (normalized) return normalized;
+      if (isValidOriginUrl(saved)) {
+        return new URL(normalizeOriginUrl(saved)).origin;
       }
+      // Auto-heal if user accidentally pasted a non-URL (such as a password)
+      localStorage.removeItem(API_ORIGIN_KEY);
     }
   } catch {
     // Ignore storage read errors
@@ -394,17 +423,20 @@ export function getAndroidApiOrigin(): string {
     typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_ORIGIN
       ? normalizeOriginUrl(String(import.meta.env.VITE_API_ORIGIN))
       : '';
-  return envOrigin || DEFAULT_APK_API_ORIGIN;
+  return (envOrigin && isValidOriginUrl(envOrigin) ? new URL(envOrigin).origin : '') || DEFAULT_APK_API_ORIGIN;
 }
 
 export function setAndroidApiOrigin(url: string): string {
-  const normalized = normalizeOriginUrl(url);
+  const trimmed = url.trim();
   remoteApiBackoffUntil = 0;
   try {
-    if (normalized) {
-      localStorage.setItem(API_ORIGIN_KEY, normalized);
-    } else {
+    if (!trimmed) {
       localStorage.removeItem(API_ORIGIN_KEY);
+    } else if (isValidOriginUrl(trimmed)) {
+      localStorage.setItem(API_ORIGIN_KEY, new URL(normalizeOriginUrl(trimmed)).origin);
+    } else {
+      // Do not persist invalid URLs (prevents breaking all API requests)
+      return getAndroidApiOrigin();
     }
   } catch {
     // Ignore storage write errors
@@ -454,8 +486,15 @@ export function resolveBackendUrl(path: string): string {
 
 export function hasConfiguredRemoteApiOrigin(): boolean {
   if (hasCustomAndroidApiOrigin()) return true;
-  const origin = getAndroidApiOrigin();
-  return Boolean(origin);
+  try {
+    const envOrigin =
+      typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_ORIGIN
+        ? normalizeOriginUrl(String(import.meta.env.VITE_API_ORIGIN))
+        : '';
+    return Boolean(envOrigin && envOrigin !== DEFAULT_APK_API_ORIGIN);
+  } catch {
+    return false;
+  }
 }
 
 export async function resolveProxyAudioUrl(rawAudioUrl: string): Promise<string> {
@@ -1187,31 +1226,113 @@ export async function shareNativeMediaWithCard(options: {
   }
 }
 
-export async function getNativeProtectionStatus(): Promise<{
-  protected: boolean;
-  obfuscated: boolean;
-  signatureValid?: boolean;
-  tampered?: boolean;
-  hookDetected?: boolean;
-  debuggerDetected?: boolean;
-  mode: string;
-}> {
+export async function saveAndroidBackupFile(
+  fileName: string,
+  content: string
+): Promise<{ ok: boolean; fileName: string; location: string; uri?: string; error?: string }> {
   if (!isAndroidApkRuntime()) {
-    return { protected: false, obfuscated: false, mode: 'web-runtime' };
+    return { ok: false, fileName, location: '', error: 'NOT_ANDROID' };
   }
   try {
-    const res = await MelodicAudio.getAppProtectionStatus?.();
+    const res = await MelodicAudio.saveBackupFile({ fileName, content });
     return {
-      protected: Boolean(res?.protected),
-      obfuscated: Boolean(res?.obfuscated),
-      signatureValid: res?.signatureValid,
-      tampered: res?.tampered,
-      hookDetected: res?.hookDetected,
-      debuggerDetected: res?.debuggerDetected,
-      mode: String(res?.mode || 'Signature/Anti-Tamper'),
+      ok: Boolean(res?.ok),
+      fileName: String(res?.fileName || fileName),
+      location: String(res?.location || 'Descargas/Melodic'),
+      uri: res?.uri,
+      error: res?.error,
     };
-  } catch {
-    return { protected: false, obfuscated: false, mode: 'check-unavailable' };
+  } catch (err) {
+    return {
+      ok: false,
+      fileName,
+      location: '',
+      error: err instanceof Error ? err.message : 'NATIVE_UNAVAILABLE',
+    };
+  }
+}
+
+export async function saveAndroidBackupWithPicker(
+  fileName: string,
+  content: string
+): Promise<{
+  ok: boolean;
+  cancelled?: boolean;
+  fileName: string;
+  location: string;
+  uri?: string;
+  error?: string;
+}> {
+  if (!isAndroidApkRuntime()) {
+    return { ok: false, fileName, location: '', error: 'NOT_ANDROID' };
+  }
+  try {
+    const res = await MelodicAudio.saveBackupWithPicker({ fileName, content });
+    return {
+      ok: Boolean(res?.ok),
+      cancelled: Boolean(res?.cancelled),
+      fileName: String(res?.fileName || fileName),
+      location: String(res?.location || fileName),
+      uri: res?.uri,
+      error: res?.error,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      fileName,
+      location: '',
+      error: err instanceof Error ? err.message : 'NATIVE_UNAVAILABLE',
+    };
+  }
+}
+
+export async function shareAndroidBackupFile(
+  fileName: string,
+  content: string
+): Promise<{ ok: boolean; fileName: string; error?: string }> {
+  if (!isAndroidApkRuntime()) {
+    return { ok: false, fileName, error: 'NOT_ANDROID' };
+  }
+  try {
+    const res = await MelodicAudio.shareBackupFile({ fileName, content });
+    return {
+      ok: Boolean(res?.ok),
+      fileName: String(res?.fileName || fileName),
+      error: res?.error,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      fileName,
+      error: err instanceof Error ? err.message : 'NATIVE_UNAVAILABLE',
+    };
+  }
+}
+
+export async function pickAndroidBackupFile(): Promise<{
+  cancelled: boolean;
+  fileName: string;
+  content: string;
+  error?: string;
+}> {
+  if (!isAndroidApkRuntime()) {
+    return { cancelled: true, fileName: '', content: '', error: 'NOT_ANDROID' };
+  }
+  try {
+    const res = await MelodicAudio.pickBackupFile();
+    return {
+      cancelled: Boolean(res?.cancelled),
+      fileName: String(res?.fileName || 'Melodic_Backup.json'),
+      content: String(res?.content || ''),
+      error: res?.error,
+    };
+  } catch (err) {
+    return {
+      cancelled: false,
+      fileName: '',
+      content: '',
+      error: err instanceof Error ? err.message : 'NATIVE_UNAVAILABLE',
+    };
   }
 }
 
@@ -1447,37 +1568,12 @@ export function initAndroidBridge(): void {
       return nativeFetch(resolveBackendUrl(apiPath), init);
     }
 
-    const isEmptyCatalogResponse = async (resp: Response, reqPath: string): Promise<boolean> => {
-      if (
-        !reqPath.startsWith('/api/search') &&
-        !reqPath.startsWith('/api/yt-artist')
-      ) {
-        return false;
-      }
-      try {
-        const cloned = await resp.clone().json();
-        if (reqPath.startsWith('/api/search-collections')) {
-          return !Array.isArray(cloned?.items) || cloned.items.length === 0;
-        }
-        if (reqPath.startsWith('/api/search')) {
-          return !Array.isArray(cloned?.tracks) || cloned.tracks.length === 0;
-        }
-        if (reqPath.startsWith('/api/yt-artist')) {
-          return !cloned?.artist;
-        }
-      } catch {
-        return true;
-      }
-      return false;
-    };
-
-    // Prefer remote API when configured; fall back immediately to native loopback on failure or empty search/artist results
+    // Only attempt remote server when the user explicitly configured a custom backend URL
     const useConfiguredRemote = hasConfiguredRemoteApiOrigin();
-    let emptyRemoteResp: Response | null = null;
     if (useConfiguredRemote && Date.now() >= remoteApiBackoffUntil) {
       const targetUrl = `${getAndroidApiOrigin()}${apiPath}`;
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const timer = controller ? window.setTimeout(() => controller.abort(), 5000) : null;
+      const timer = controller ? window.setTimeout(() => controller.abort(), 4500) : null;
       try {
         const mergedSignal = init?.signal || controller?.signal;
         const remoteResp = await nativeFetch(targetUrl, {
@@ -1486,19 +1582,14 @@ export function initAndroidBridge(): void {
         });
         const contentType = remoteResp.headers.get('content-type') || '';
         if (remoteResp.ok && contentType.toLowerCase().includes('application/json')) {
-          if (await isEmptyCatalogResponse(remoteResp, apiPath)) {
-            emptyRemoteResp = remoteResp;
-          } else {
-            return remoteResp;
-          }
-        } else {
-          remoteApiBackoffUntil = Date.now() + 20_000;
+          return remoteResp;
         }
+        remoteApiBackoffUntil = Date.now() + 30_000;
       } catch {
         if (init?.signal?.aborted) {
           throw new DOMException('Aborted', 'AbortError');
         }
-        remoteApiBackoffUntil = Date.now() + 20_000;
+        remoteApiBackoffUntil = Date.now() + 30_000;
       } finally {
         if (timer) window.clearTimeout(timer);
       }
@@ -1506,16 +1597,7 @@ export function initAndroidBridge(): void {
 
     const nativeResp = await callNativeApiFallback(apiPath, init);
     if (nativeResp && nativeResp.status !== 404 && nativeResp.status < 500) {
-      if (!(await isEmptyCatalogResponse(nativeResp, apiPath))) {
-        return nativeResp;
-      }
-      if (!emptyRemoteResp) {
-        return nativeResp;
-      }
-    }
-
-    if (emptyRemoteResp) {
-      return emptyRemoteResp;
+      return nativeResp;
     }
 
     if (Date.now() >= remoteApiBackoffUntil) {
@@ -1544,7 +1626,7 @@ export function initAndroidBridge(): void {
 
     if (nativeResp) return nativeResp;
 
-    return new Response(JSON.stringify({ tracks: [], items: [], artist: null, url: null, cover: null }), {
+    return new Response(JSON.stringify({ tracks: [], url: null, cover: null }), {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
     });

@@ -4238,17 +4238,17 @@ export const SheetsAndModals: React.FC<SheetsAndModalsProps> = ({
                       >
                         {cloudSyncStatus === 'syncing'
                           ? es
-                            ? 'Sincronizando biblioteca…'
-                            : 'Syncing library…'
+                            ? 'Sincronizando biblioteca, me gusta y playlists…'
+                            : 'Syncing library, likes & playlists…'
                           : cloudSyncStatus === 'synced'
                           ? es
-                            ? 'Perfil, playlists y ajustes en la nube'
-                            : 'Profile, playlists & settings synced'
+                            ? 'Biblioteca, me gusta y playlists ilimitados en la nube'
+                            : 'Unlimited library, likes & playlists synced'
                           : cloudSyncStatus === 'error'
                           ? cloudSyncError || (es ? 'Error al sincronizar' : 'Sync error')
                           : es
-                          ? 'Guarda tu biblioteca en Firestore'
-                          : 'Save your library to Firestore'}
+                          ? 'Sincroniza tu música, me gusta y playlists sin límite'
+                          : 'Sync your music, likes & playlists without limits'}
                       </p>
                     </div>
                     <button

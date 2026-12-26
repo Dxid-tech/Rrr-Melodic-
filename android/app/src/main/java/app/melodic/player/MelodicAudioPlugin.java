@@ -8,7 +8,9 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ComponentName;
 import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
+import android.os.Environment;
 import android.os.Process;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -36,8 +38,11 @@ import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
@@ -71,6 +76,8 @@ public class MelodicAudioPlugin extends Plugin {
     private static volatile PluginCall pendingGoogleAuthCall;
     private static volatile String pendingGoogleAuthNonce;
     private static volatile String pendingLaunchUrl = "";
+    private static volatile String pendingBackupContent = "";
+    private static volatile String pendingBackupFileName = "Melodic_Backup.json";
     private static final Handler mainHandler = new Handler(Looper.getMainLooper());
     private ExecutorService executor;
 
@@ -1385,6 +1392,277 @@ public class MelodicAudioPlugin extends Plugin {
                     call.resolve(ret);
                 }
             });
+        });
+    }
+
+    private static String sanitizeBackupFileName(String raw) {
+        String base = safeStr(raw).replaceAll("[\\\\/:*?\"<>|]+", "_").trim();
+        if (base.isEmpty()) base = "Melodic_Backup.json";
+        if (!base.toLowerCase(Locale.ROOT).endsWith(".json")) {
+            base = base + ".json";
+        }
+        return base;
+    }
+
+    @PluginMethod
+    public void saveBackupFile(PluginCall call) {
+        final String fileName = sanitizeBackupFileName(call.getString("fileName", "Melodic_Backup.json"));
+        final String content = call.getString("content", "");
+        if (content == null || content.isEmpty()) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            ret.put("error", "Empty backup payload");
+            call.resolve(ret);
+            return;
+        }
+        executor.execute(() -> {
+            byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ContentResolver resolver = getContext().getContentResolver();
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
+                    values.put(MediaStore.Downloads.MIME_TYPE, "application/json");
+                    values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Melodic");
+                    values.put(MediaStore.Downloads.IS_PENDING, 1);
+
+                    Uri collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+                    Uri itemUri = resolver.insert(collection, values);
+                    if (itemUri == null) {
+                        throw new Exception("Could not create file in Downloads/Melodic");
+                    }
+                    try (OutputStream out = resolver.openOutputStream(itemUri)) {
+                        if (out == null) {
+                            throw new Exception("Could not open output stream");
+                        }
+                        out.write(bytes);
+                        out.flush();
+                    }
+                    ContentValues doneValues = new ContentValues();
+                    doneValues.put(MediaStore.Downloads.IS_PENDING, 0);
+                    resolver.update(itemUri, doneValues, null, null);
+
+                    JSObject ret = new JSObject();
+                    ret.put("ok", true);
+                    ret.put("fileName", fileName);
+                    ret.put("location", "Descargas/Melodic");
+                    ret.put("uri", itemUri.toString());
+                    call.resolve(ret);
+                } else {
+                    File dlDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                    File melodicDir = new File(dlDir, "Melodic");
+                    if (!melodicDir.exists() && !melodicDir.mkdirs()) {
+                        melodicDir = getContext().getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+                        if (melodicDir != null && !melodicDir.exists()) melodicDir.mkdirs();
+                    }
+                    File outFile = new File(melodicDir, fileName);
+                    try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                        fos.write(bytes);
+                        fos.flush();
+                    }
+                    JSObject ret = new JSObject();
+                    ret.put("ok", true);
+                    ret.put("fileName", fileName);
+                    ret.put("location", "Descargas/Melodic");
+                    ret.put("uri", Uri.fromFile(outFile).toString());
+                    call.resolve(ret);
+                }
+            } catch (Exception e) {
+                JSObject ret = new JSObject();
+                ret.put("ok", false);
+                ret.put("fileName", fileName);
+                ret.put("error", e.getMessage() != null ? e.getMessage() : "Error saving backup file");
+                call.resolve(ret);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void saveBackupWithPicker(PluginCall call) {
+        final String fileName = sanitizeBackupFileName(call.getString("fileName", "Melodic_Backup.json"));
+        final String content = call.getString("content", "");
+        if (content == null || content.isEmpty()) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            ret.put("error", "Empty backup payload");
+            call.resolve(ret);
+            return;
+        }
+        pendingBackupContent = content;
+        pendingBackupFileName = fileName;
+        try {
+            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("application/json");
+            intent.putExtra(Intent.EXTRA_TITLE, fileName);
+            startActivityForResult(call, intent, "handleBackupCreateResult");
+        } catch (Exception e) {
+            pendingBackupContent = "";
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            ret.put("error", e.getMessage() != null ? e.getMessage() : "Could not open Save dialog");
+            call.resolve(ret);
+        }
+    }
+
+    @ActivityCallback
+    private void handleBackupCreateResult(PluginCall call, ActivityResult result) {
+        final String content = pendingBackupContent;
+        final String fallbackName = pendingBackupFileName;
+        pendingBackupContent = "";
+        if (call == null) return;
+        Intent data = result != null ? result.getData() : null;
+        if (result == null || result.getResultCode() != Activity.RESULT_OK || data == null || data.getData() == null) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            ret.put("cancelled", true);
+            ret.put("fileName", fallbackName);
+            call.resolve(ret);
+            return;
+        }
+        final Uri targetUri = data.getData();
+        executor.execute(() -> {
+            try {
+                ContentResolver resolver = getContext().getContentResolver();
+                try (OutputStream out = resolver.openOutputStream(targetUri, "wt")) {
+                    if (out == null) throw new Exception("Could not open selected file");
+                    out.write(content.getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                }
+                String displayName = querySafDisplayName(resolver, targetUri, fallbackName);
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                ret.put("fileName", displayName);
+                ret.put("location", displayName);
+                ret.put("uri", targetUri.toString());
+                call.resolve(ret);
+            } catch (Exception e) {
+                JSObject ret = new JSObject();
+                ret.put("ok", false);
+                ret.put("fileName", fallbackName);
+                ret.put("error", e.getMessage() != null ? e.getMessage() : "Could not write backup file");
+                call.resolve(ret);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void shareBackupFile(PluginCall call) {
+        final String fileName = sanitizeBackupFileName(call.getString("fileName", "Melodic_Backup.json"));
+        final String content = call.getString("content", "");
+        if (content == null || content.isEmpty()) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            ret.put("error", "Empty backup payload");
+            call.resolve(ret);
+            return;
+        }
+        executor.execute(() -> {
+            try {
+                File shareDir = new File(getContext().getCacheDir(), "share");
+                if (!shareDir.exists()) shareDir.mkdirs();
+                File outFile = new File(shareDir, fileName);
+                try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                    fos.write(content.getBytes(StandardCharsets.UTF_8));
+                    fos.flush();
+                }
+                final Uri fileUri = FileProvider.getUriForFile(
+                    getContext(),
+                    getContext().getPackageName() + ".fileprovider",
+                    outFile
+                );
+                mainHandler.post(() -> {
+                    try {
+                        Intent sendIntent = new Intent(Intent.ACTION_SEND);
+                        sendIntent.setType("application/json");
+                        sendIntent.putExtra(Intent.EXTRA_STREAM, fileUri);
+                        sendIntent.putExtra(Intent.EXTRA_SUBJECT, fileName);
+                        sendIntent.setClipData(ClipData.newRawUri(fileName, fileUri));
+                        sendIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        Intent chooser = Intent.createChooser(sendIntent, fileName);
+                        chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        getContext().startActivity(chooser);
+
+                        JSObject ret = new JSObject();
+                        ret.put("ok", true);
+                        ret.put("fileName", fileName);
+                        call.resolve(ret);
+                    } catch (Exception e) {
+                        JSObject ret = new JSObject();
+                        ret.put("ok", false);
+                        ret.put("fileName", fileName);
+                        ret.put("error", e.getMessage() != null ? e.getMessage() : "Error sharing backup");
+                        call.resolve(ret);
+                    }
+                });
+            } catch (Exception e) {
+                JSObject ret = new JSObject();
+                ret.put("ok", false);
+                ret.put("fileName", fileName);
+                ret.put("error", e.getMessage() != null ? e.getMessage() : "Error preparing backup share");
+                call.resolve(ret);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void pickBackupFile(PluginCall call) {
+        try {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            // Use */* so Android file managers never grey out .json backup files
+            intent.setType("*/*");
+            startActivityForResult(call, intent, "handleBackupOpenResult");
+        } catch (Exception e) {
+            JSObject ret = new JSObject();
+            ret.put("cancelled", false);
+            ret.put("error", e.getMessage() != null ? e.getMessage() : "Could not open file picker");
+            call.resolve(ret);
+        }
+    }
+
+    @ActivityCallback
+    private void handleBackupOpenResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        Intent data = result != null ? result.getData() : null;
+        if (result == null || result.getResultCode() != Activity.RESULT_OK || data == null || data.getData() == null) {
+            JSObject ret = new JSObject();
+            ret.put("cancelled", true);
+            call.resolve(ret);
+            return;
+        }
+        final Uri fileUri = data.getData();
+        executor.execute(() -> {
+            try {
+                ContentResolver resolver = getContext().getContentResolver();
+                String displayName = querySafDisplayName(resolver, fileUri, "Melodic_Backup.json");
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                try (InputStream in = resolver.openInputStream(fileUri)) {
+                    if (in == null) throw new Exception("Could not open backup file");
+                    byte[] buf = new byte[16384];
+                    int read;
+                    int total = 0;
+                    int maxBytes = 25 * 1024 * 1024;
+                    while ((read = in.read(buf)) != -1) {
+                        total += read;
+                        if (total > maxBytes) {
+                            throw new Exception("Backup file is too large (>25 MB)");
+                        }
+                        baos.write(buf, 0, read);
+                    }
+                }
+                String text = new String(baos.toByteArray(), StandardCharsets.UTF_8);
+                JSObject ret = new JSObject();
+                ret.put("cancelled", false);
+                ret.put("fileName", displayName);
+                ret.put("content", text);
+                call.resolve(ret);
+            } catch (Exception e) {
+                JSObject ret = new JSObject();
+                ret.put("cancelled", false);
+                ret.put("error", e.getMessage() != null ? e.getMessage() : "Error reading backup file");
+                call.resolve(ret);
+            }
         });
     }
 

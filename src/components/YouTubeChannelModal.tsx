@@ -107,7 +107,11 @@ export const YouTubeChannelModal: React.FC<YouTubeChannelModalProps> = ({
     tracks: Track[];
     loading: boolean;
   } | null>(null);
+  const [loadingPlaylistId, setLoadingPlaylistId] = useState<string | null>(null);
+  const [playingPlaylistId, setPlayingPlaylistId] = useState<string | null>(null);
+  const [loadedPlaylistIds, setLoadedPlaylistIds] = useState<Record<string, number>>({});
 
+  const playlistCacheRef = useRef<Map<string, { title: string; tracks: Track[] }>>(new Map());
   const stopLoadAllRef = useRef(false);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
@@ -116,6 +120,7 @@ export const YouTubeChannelModal: React.FC<YouTubeChannelModalProps> = ({
   // Reset when channel changes
   useEffect(() => {
     stopLoadAllRef.current = true;
+    playlistCacheRef.current.clear();
     setChannelInfo(initialChannel);
     setActiveTab('videos');
     setAvailableTabs(['videos', 'playlists', 'about']);
@@ -131,6 +136,9 @@ export const YouTubeChannelModal: React.FC<YouTubeChannelModalProps> = ({
     setFilterText('');
     setSortOrder('default');
     setOpenPlaylist(null);
+    setLoadingPlaylistId(null);
+    setPlayingPlaylistId(null);
+    setLoadedPlaylistIds({});
   }, [initialChannel?.id]);
 
   // Cancel auto-loading on unmount
@@ -341,21 +349,47 @@ export const YouTubeChannelModal: React.FC<YouTubeChannelModalProps> = ({
     return () => obs.disconnect();
   }, [activeTab, loadNextPage, loadingAll, loadingMore, loadingTab, openPlaylist, tabHasMore]);
 
+  const fetchPlaylistTracks = useCallback(
+    async (playlist: YouTubeChannelPlaylist): Promise<{ title: string; tracks: Track[] }> => {
+      const cached = playlistCacheRef.current.get(playlist.id);
+      if (cached) return cached;
+      const data = await safeApiFetchJson<{ title?: string; tracks?: Track[] }>(
+        `/api/playlist?listId=${encodeURIComponent(playlist.id)}`,
+        { timeoutMs: 18000 }
+      );
+      const result = {
+        title: data?.title || playlist.title,
+        tracks: Array.isArray(data?.tracks) ? data!.tracks! : [],
+      };
+      if (result.tracks.length > 0) {
+        playlistCacheRef.current.set(playlist.id, result);
+        setLoadedPlaylistIds((prev) => ({ ...prev, [playlist.id]: result.tracks.length }));
+      }
+      return result;
+    },
+    []
+  );
+
   const handleOpenPlaylist = useCallback(
     async (playlist: YouTubeChannelPlaylist) => {
-      setOpenPlaylist({ playlist, tracks: [], loading: true });
-      try {
-        const data = await safeApiFetchJson<{ title?: string; tracks?: Track[] }>(
-          `/api/playlist?listId=${encodeURIComponent(playlist.id)}`,
-          { timeoutMs: 18000 }
-        );
-        const tracks = Array.isArray(data?.tracks) ? data!.tracks! : [];
+      const cached = playlistCacheRef.current.get(playlist.id);
+      if (cached) {
         setOpenPlaylist({
-          playlist: { ...playlist, title: data?.title || playlist.title },
-          tracks,
+          playlist: { ...playlist, title: cached.title },
+          tracks: cached.tracks,
           loading: false,
         });
-        if (!tracks.length) {
+        return;
+      }
+      setOpenPlaylist({ playlist, tracks: [], loading: true });
+      try {
+        const result = await fetchPlaylistTracks(playlist);
+        setOpenPlaylist({
+          playlist: { ...playlist, title: result.title },
+          tracks: result.tracks,
+          loading: false,
+        });
+        if (!result.tracks.length) {
           onToast(es ? 'Esta playlist no devolvió pistas disponibles' : 'This playlist returned no playable tracks');
         }
       } catch {
@@ -363,8 +397,127 @@ export const YouTubeChannelModal: React.FC<YouTubeChannelModalProps> = ({
         onToast(es ? 'No se pudo cargar la playlist' : 'Could not load playlist');
       }
     },
-    [es, onToast]
+    [es, fetchPlaylistTracks, onToast]
   );
+
+  const handlePlayPlaylistDirect = useCallback(
+    async (playlist: YouTubeChannelPlaylist) => {
+      if (playingPlaylistId === playlist.id) return;
+      setPlayingPlaylistId(playlist.id);
+      try {
+        const result = await fetchPlaylistTracks(playlist);
+        if (!result.tracks.length) {
+          onToast(es ? 'Esta playlist no devolvió pistas disponibles' : 'This playlist returned no playable tracks');
+          return;
+        }
+        onPlayQueue(result.tracks, 0);
+        onToast(
+          es
+            ? `Reproduciendo ${result.title} (${result.tracks.length} pistas)`
+            : `Playing ${result.title} (${result.tracks.length} tracks)`
+        );
+      } catch {
+        onToast(es ? 'No se pudo cargar la playlist' : 'Could not load playlist');
+      } finally {
+        setPlayingPlaylistId((curr) => (curr === playlist.id ? null : curr));
+      }
+    },
+    [es, fetchPlaylistTracks, onPlayQueue, onToast, playingPlaylistId]
+  );
+
+  const handleLoadPlaylistDirect = useCallback(
+    async (playlist: YouTubeChannelPlaylist) => {
+      if (loadingPlaylistId === playlist.id) return;
+      if (playlistCacheRef.current.has(playlist.id)) {
+        const count = playlistCacheRef.current.get(playlist.id)!.tracks.length;
+        onToast(
+          es
+            ? `${playlist.title} ya cargada (${count} pistas)`
+            : `${playlist.title} already loaded (${count} tracks)`
+        );
+        return;
+      }
+      setLoadingPlaylistId(playlist.id);
+      try {
+        const result = await fetchPlaylistTracks(playlist);
+        if (!result.tracks.length) {
+          onToast(es ? 'No se encontraron pistas en este álbum' : 'No tracks found in this album');
+          return;
+        }
+        onToast(
+          es
+            ? `Cargadas ${result.tracks.length} pistas de ${result.title}`
+            : `Loaded ${result.tracks.length} tracks from ${result.title}`
+        );
+      } catch {
+        onToast(es ? 'Error al cargar el álbum' : 'Failed to load album');
+      } finally {
+        setLoadingPlaylistId((curr) => (curr === playlist.id ? null : curr));
+      }
+    },
+    [es, fetchPlaylistTracks, loadingPlaylistId, onToast]
+  );
+
+  const handleLoadAllPlaylistsTracks = useCallback(async () => {
+    if (loadingAll) {
+      stopLoadAllRef.current = true;
+      setLoadingAll(false);
+      return;
+    }
+    const targetPlaylists = tabPlaylists;
+    if (!targetPlaylists.length) {
+      void handleLoadAll();
+      return;
+    }
+    // First load any remaining playlist pages if present
+    if (tabCont.playlists) {
+      await handleLoadAll();
+      return;
+    }
+    const pending = targetPlaylists.filter((p) => !playlistCacheRef.current.has(p.id));
+    if (!pending.length) {
+      const totalTracks = targetPlaylists.reduce(
+        (acc, p) => acc + (playlistCacheRef.current.get(p.id)?.tracks.length || 0),
+        0
+      );
+      onToast(
+        es
+          ? `Todos los álbumes cargados (${totalTracks} pistas listas)`
+          : `All albums loaded (${totalTracks} tracks ready)`
+      );
+      return;
+    }
+    stopLoadAllRef.current = false;
+    setLoadingAll(true);
+    let done = 0;
+    let totalTracks = 0;
+    for (const pl of pending) {
+      if (stopLoadAllRef.current) break;
+      done += 1;
+      setLoadedPagesCount(done);
+      setLoadingPlaylistId(pl.id);
+      try {
+        const res = await fetchPlaylistTracks(pl);
+        totalTracks += res.tracks.length;
+      } catch {
+        // Continue loading the rest
+      }
+    }
+    const stoppedManually = stopLoadAllRef.current;
+    stopLoadAllRef.current = false;
+    setLoadingPlaylistId(null);
+    setLoadingAll(false);
+    setLoadedPagesCount(0);
+    onToast(
+      stoppedManually
+        ? es
+          ? 'Carga detenida'
+          : 'Loading paused'
+        : es
+        ? `Álbumes cargados (+${totalTracks} pistas)`
+        : `Albums loaded (+${totalTracks} tracks)`
+    );
+  }, [es, fetchPlaylistTracks, handleLoadAll, loadingAll, onToast, tabCont.playlists, tabPlaylists]);
 
   const handleShareChannel = useCallback(async () => {
     const ch = channelInfo || initialChannel;
@@ -643,7 +796,7 @@ export const YouTubeChannelModal: React.FC<YouTubeChannelModalProps> = ({
                 <div className="h-10 sm:h-12 w-full bg-gradient-to-b from-white/[0.04] to-transparent" />
               )}
 
-              <div className={`px-4 flex items-end gap-3.5 ${ch.banner ? '-mt-10 relative z-10' : 'pt-1'}`}>
+              <div className={`px-4 flex items-end gap-3 ${ch.banner ? '-mt-10 relative z-10' : 'pt-1'}`}>
                 <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-full overflow-hidden border-2 border-[#070708] bg-zinc-900 shadow-2xl shrink-0">
                   <CoverArt src={ch.cover} alt={ch.title} className="w-full h-full" rounded="rounded-full" />
                 </div>
@@ -655,6 +808,107 @@ export const YouTubeChannelModal: React.FC<YouTubeChannelModalProps> = ({
                   <p className="text-xs text-zinc-400 truncate mt-0.5">
                     {[ch.handle, ch.subscribers, ch.videoCount].filter(Boolean).join(' · ') || 'Canal de YouTube'}
                   </p>
+                </div>
+
+                {/* Quick Play & Load All icon controls right in the channel profile header */}
+                <div className="flex items-center gap-1.5 shrink-0 pb-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (activeTab === 'playlists') {
+                        const cachedTracks: Track[] = [];
+                        const seen = new Set<string>();
+                        for (const pl of filteredPlaylists) {
+                          const c = playlistCacheRef.current.get(pl.id);
+                          if (!c) continue;
+                          for (const tr of c.tracks) {
+                            const k = tr.youtubeId || tr.id;
+                            if (!k || seen.has(k)) continue;
+                            seen.add(k);
+                            cachedTracks.push(tr);
+                          }
+                        }
+                        if (cachedTracks.length > 0) {
+                          onPlayQueue(cachedTracks, 0);
+                          onToast(
+                            es
+                              ? `Reproduciendo ${cachedTracks.length} pistas cargadas`
+                              : `Playing ${cachedTracks.length} loaded tracks`
+                          );
+                        } else if (filteredPlaylists[0]) {
+                          void handlePlayPlaylistDirect(filteredPlaylists[0]);
+                        }
+                        return;
+                      }
+                      if (currentTracks.length > 0) {
+                        onPlayQueue(currentTracks, 0);
+                      } else if ((tabItems.videos || []).length > 0) {
+                        onPlayQueue(tabItems.videos, 0);
+                      } else if (activeTab !== 'videos') {
+                        setActiveTab('videos');
+                      } else {
+                        onToast(es ? 'Cargando pistas del canal…' : 'Loading channel tracks…');
+                      }
+                    }}
+                    className="w-10 h-10 rounded-full flex items-center justify-center shadow-lg transition-transform active:scale-95 hover:brightness-110"
+                    style={{ backgroundColor: accentColor, color: '#070708' }}
+                    aria-label={es ? 'Reproducir todo' : 'Play all'}
+                    title={es ? 'Reproducir todo' : 'Play all'}
+                  >
+                    <Play className="w-4 h-4 fill-current ml-0.5" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (activeTab === 'playlists') {
+                        void handleLoadAllPlaylistsTracks();
+                      } else if (activeTab === 'about') {
+                        setActiveTab('videos');
+                        if (tabCont.videos) {
+                          void handleLoadAll();
+                        }
+                      } else {
+                        void handleLoadAll();
+                      }
+                    }}
+                    className={`w-10 h-10 rounded-full flex items-center justify-center border transition-colors active:scale-95 ${
+                      loadingAll
+                        ? 'bg-white text-black border-white'
+                        : 'bg-white/[0.08] hover:bg-white/[0.16] border-white/[0.14] text-white'
+                    }`}
+                    aria-label={
+                      loadingAll
+                        ? es
+                          ? 'Detener carga'
+                          : 'Stop loading'
+                        : es
+                        ? 'Cargar todos'
+                        : 'Load all'
+                    }
+                    title={
+                      loadingAll
+                        ? es
+                          ? 'Detener carga'
+                          : 'Stop loading'
+                        : es
+                        ? 'Cargar todos'
+                        : 'Load all'
+                    }
+                  >
+                    {loadingAll ? (
+                      <Square className="w-3.5 h-3.5 fill-current" />
+                    ) : !hasMoreCurrent &&
+                      activeTab !== 'about' &&
+                      (activeTab !== 'playlists' ||
+                        (tabPlaylists.length > 0 &&
+                          tabPlaylists.every((p) => loadedPlaylistIds[p.id] !== undefined))) &&
+                      loadedCountForActive > 0 ? (
+                      <Check className="w-4 h-4 text-emerald-400" />
+                    ) : (
+                      <Download className="w-4 h-4" />
+                    )}
+                  </button>
                 </div>
               </div>
             </div>
@@ -718,10 +972,16 @@ export const YouTubeChannelModal: React.FC<YouTubeChannelModalProps> = ({
                 </>
               )}
 
-              {activeTab !== 'about' && (hasMoreCurrent || loadingAll) && (
+              {activeTab !== 'about' &&
+                (hasMoreCurrent ||
+                  loadingAll ||
+                  (activeTab === 'playlists' &&
+                    tabPlaylists.some((p) => loadedPlaylistIds[p.id] === undefined))) && (
                 <button
                   type="button"
-                  onClick={() => void handleLoadAll()}
+                  onClick={() =>
+                    void (activeTab === 'playlists' ? handleLoadAllPlaylistsTracks() : handleLoadAll())
+                  }
                   className={`h-9 px-3.5 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 border transition-colors ${
                     loadingAll
                       ? 'bg-white text-black border-white'
@@ -732,7 +992,11 @@ export const YouTubeChannelModal: React.FC<YouTubeChannelModalProps> = ({
                     <>
                       <Square className="w-3 h-3 fill-current" />
                       <span>
-                        {es
+                        {activeTab === 'playlists' && !tabCont.playlists
+                          ? es
+                            ? `Detener (${loadedPagesCount}/${tabPlaylists.length})`
+                            : `Stop (${loadedPagesCount}/${tabPlaylists.length})`
+                          : es
                           ? `Detener (${loadedCountForActive} · pág. ${loadedPagesCount})`
                           : `Stop (${loadedCountForActive} · p.${loadedPagesCount})`}
                       </span>
@@ -962,29 +1226,100 @@ export const YouTubeChannelModal: React.FC<YouTubeChannelModalProps> = ({
                 ) : (
                   <>
                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                      {filteredPlaylists.map((pl) => (
-                        <button
-                          key={pl.id}
-                          type="button"
-                          onClick={() => void handleOpenPlaylist(pl)}
-                          className="group text-left rounded-2xl overflow-hidden bg-[#0e0e10] border border-white/[0.07] hover:border-white/[0.18] transition-colors flex flex-col"
-                        >
-                          <div className="relative aspect-video w-full bg-zinc-900 overflow-hidden">
-                            <CoverArt src={pl.cover} alt={pl.title} className="w-full h-full" rounded="rounded-none" />
-                            {pl.videoCount && (
-                              <span className="absolute bottom-1.5 right-1.5 px-2 py-0.5 rounded-full bg-black/80 text-[10px] font-semibold text-white">
-                                {pl.videoCount}
-                              </span>
-                            )}
+                      {filteredPlaylists.map((pl) => {
+                        const isPlayingThis = playingPlaylistId === pl.id;
+                        const isLoadingThis = loadingPlaylistId === pl.id;
+                        const loadedCount = loadedPlaylistIds[pl.id];
+                        return (
+                          <div
+                            key={pl.id}
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => void handleOpenPlaylist(pl)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                void handleOpenPlaylist(pl);
+                              }
+                            }}
+                            className="group text-left rounded-2xl overflow-hidden bg-[#0e0e10] border border-white/[0.07] hover:border-white/[0.18] transition-colors flex flex-col cursor-pointer select-none"
+                          >
+                            <div className="relative aspect-video w-full bg-zinc-900 overflow-hidden">
+                              <CoverArt src={pl.cover} alt={pl.title} className="w-full h-full" rounded="rounded-none" />
+                              {(loadedCount !== undefined || pl.videoCount) && (
+                                <span className="absolute bottom-1.5 right-1.5 px-2 py-0.5 rounded-full bg-black/80 text-[10px] font-semibold text-white">
+                                  {loadedCount !== undefined
+                                    ? `${loadedCount} ${es ? 'pistas' : 'tracks'}`
+                                    : pl.videoCount}
+                                </span>
+                              )}
+                            </div>
+                            <div className="p-2.5 flex-1 flex flex-col justify-between gap-2">
+                              <div className="space-y-0.5">
+                                <p className="text-xs font-semibold text-white line-clamp-2 leading-snug">{pl.title}</p>
+                                {pl.subtitle && (
+                                  <p className="text-[11px] text-zinc-400 truncate">{pl.subtitle}</p>
+                                )}
+                              </div>
+                              {/* Quick Play & Load All icons outside the album */}
+                              <div className="flex items-center justify-between gap-1.5 pt-1 border-t border-white/[0.06]">
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      void handlePlayPlaylistDirect(pl);
+                                    }}
+                                    disabled={isPlayingThis}
+                                    className="w-8 h-8 rounded-full flex items-center justify-center transition-transform active:scale-95 hover:brightness-110 disabled:opacity-70"
+                                    style={{ backgroundColor: accentColor, color: '#070708' }}
+                                    aria-label={es ? `Reproducir ${pl.title}` : `Play ${pl.title}`}
+                                    title={es ? 'Reproducir' : 'Play'}
+                                  >
+                                    {isPlayingThis ? (
+                                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    ) : (
+                                      <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                                    )}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      void handleLoadPlaylistDirect(pl);
+                                    }}
+                                    disabled={isLoadingThis}
+                                    className="w-8 h-8 rounded-full bg-white/[0.08] hover:bg-white/[0.16] border border-white/[0.10] text-white flex items-center justify-center transition-colors active:scale-95 disabled:opacity-70"
+                                    aria-label={es ? `Cargar todas las pistas de ${pl.title}` : `Load all tracks from ${pl.title}`}
+                                    title={
+                                      loadedCount !== undefined
+                                        ? es
+                                          ? `Cargado (${loadedCount})`
+                                          : `Loaded (${loadedCount})`
+                                        : es
+                                        ? 'Cargar todos'
+                                        : 'Load all'
+                                    }
+                                  >
+                                    {isLoadingThis ? (
+                                      <Loader2 className="w-3.5 h-3.5 animate-spin" style={{ color: accentColor }} />
+                                    ) : loadedCount !== undefined ? (
+                                      <Check className="w-3.5 h-3.5 text-emerald-400" />
+                                    ) : (
+                                      <Download className="w-3.5 h-3.5" />
+                                    )}
+                                  </button>
+                                </div>
+                                {loadedCount !== undefined && (
+                                  <span className="text-[10px] font-mono-tabular text-emerald-400/90 truncate">
+                                    {es ? 'Listo' : 'Ready'}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
                           </div>
-                          <div className="p-2.5 space-y-0.5">
-                            <p className="text-xs font-semibold text-white line-clamp-2 leading-snug">{pl.title}</p>
-                            {pl.subtitle && (
-                              <p className="text-[11px] text-zinc-400 truncate">{pl.subtitle}</p>
-                            )}
-                          </div>
-                        </button>
-                      ))}
+                        );
+                      })}
                     </div>
                   </>
                 )
