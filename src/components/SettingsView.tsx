@@ -315,6 +315,9 @@ interface SettingsViewProps {
   onClearSubscriptions?: () => void;
   googleAccount?: GoogleAccount | null;
   googleSignedIn?: boolean;
+  cloudSyncStatus?: 'idle' | 'syncing' | 'synced' | 'error';
+  cloudSyncError?: string | null;
+  onOpenFirebaseAccount?: () => void;
   onGoogleAccountUpdated?: (acc: GoogleAccount) => void;
   onSignOutGoogle?: () => void | Promise<void>;
   onImportYtmTracks?: (tracks: Track[], sourceName: string) => void;
@@ -402,6 +405,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onClearSubscriptions,
   googleAccount = null,
   googleSignedIn = false,
+  cloudSyncStatus = 'idle',
+  cloudSyncError = null,
+  onOpenFirebaseAccount,
   onGoogleAccountUpdated,
   onSignOutGoogle,
   onImportYtmTracks,
@@ -4516,6 +4522,35 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           accentColor={accentColor}
           onClick={() => openSub('edit_profile')}
         />
+        {onOpenFirebaseAccount && (
+          <M3Row
+            icon={Cloud}
+            label={es ? 'Cuenta y Firebase' : 'Account & Firebase'}
+            value={
+              googleSignedIn && googleAccount?.email
+                ? googleAccount.emailVerified === false
+                  ? es
+                    ? `Verificar · ${googleAccount.email}`
+                    : `Verify · ${googleAccount.email}`
+                  : cloudSyncStatus === 'syncing'
+                  ? es
+                    ? `Sincronizando · ${googleAccount.email}`
+                    : `Syncing · ${googleAccount.email}`
+                  : cloudSyncStatus === 'synced'
+                  ? es
+                    ? `Sincronizado · ${googleAccount.email}`
+                    : `Synced · ${googleAccount.email}`
+                  : cloudSyncStatus === 'error'
+                  ? cloudSyncError || (es ? 'Error de sincronización' : 'Sync error')
+                  : googleAccount.email
+                : es
+                ? 'Iniciar sesión con correo o Google'
+                : 'Sign in with email or Google'
+            }
+            accentColor={accentColor}
+            onClick={onOpenFirebaseAccount}
+          />
+        )}
         <M3Row
           icon={Radio}
           label={es ? 'Audio y ecualizador' : 'Audio & equalizer'}

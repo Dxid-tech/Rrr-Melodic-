@@ -1,11 +1,17 @@
 import {
+  createUserWithEmailAndPassword,
   getRedirectResult,
   GoogleAuthProvider,
   onAuthStateChanged,
+  reload,
+  sendEmailVerification,
+  sendPasswordResetEmail,
   signInWithCredential,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signInWithRedirect,
   signOut,
+  updateProfile,
   type User,
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -551,6 +557,111 @@ export async function authorizeGoogleGmail(options?: GoogleAuthOptions): Promise
 /** Incremental authorization requesting ONLY Google Drive read access. */
 export async function authorizeGoogleDrive(options?: GoogleAuthOptions): Promise<GoogleSignInResult | null> {
   return signInWithGoogleMode('drive', options);
+}
+
+export function formatFirebaseAuthError(err: unknown, es: boolean): string {
+  const code = String((err as { code?: string })?.code || '');
+  switch (code) {
+    case 'auth/operation-not-allowed':
+      return es
+        ? 'Activa "Correo electrónico/Contraseña" en Firebase Console → Authentication → Sign-in method, o inicia sesión con Google.'
+        : 'Enable "Email/Password" in Firebase Console → Authentication → Sign-in method, or sign in with Google.';
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+      return es
+        ? 'Correo o contraseña incorrectos.'
+        : 'Incorrect email or password.';
+    case 'auth/email-already-in-use':
+      return es
+        ? 'Este correo ya está registrado. Inicia sesión o usa Google.'
+        : 'This email is already registered. Sign in or use Google.';
+    case 'auth/weak-password':
+      return es
+        ? 'La contraseña debe tener al menos 6 caracteres.'
+        : 'Password must be at least 6 characters.';
+    case 'auth/invalid-email':
+      return es ? 'Introduce un correo válido.' : 'Enter a valid email address.';
+    case 'auth/too-many-requests':
+      return es
+        ? 'Demasiados intentos. Espera unos minutos e inténtalo de nuevo.'
+        : 'Too many attempts. Wait a few minutes and try again.';
+    case 'auth/network-request-failed':
+      return es
+        ? 'Error de red al conectar con Firebase.'
+        : 'Network error connecting to Firebase.';
+    default:
+      return err instanceof Error && err.message
+        ? err.message
+        : es
+        ? 'No se pudo completar el acceso con Firebase.'
+        : 'Could not complete Firebase sign-in.';
+  }
+}
+
+export async function signInWithEmail(email: string, password: string): Promise<User> {
+  const auth = getFirebaseAuthSafe();
+  if (!auth) throw new Error('Firebase Auth unavailable');
+  isSigningIn = true;
+  try {
+    const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+    rememberGoogleAccount({
+      email: cred.user.email,
+      name: cred.user.displayName,
+      photoUrl: cred.user.photoURL,
+    });
+    return cred.user;
+  } finally {
+    isSigningIn = false;
+  }
+}
+
+export async function registerWithEmail(
+  email: string,
+  password: string,
+  displayName?: string
+): Promise<User> {
+  const auth = getFirebaseAuthSafe();
+  if (!auth) throw new Error('Firebase Auth unavailable');
+  isSigningIn = true;
+  try {
+    const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+    const cleanName = String(displayName || '').trim();
+    if (cleanName) {
+      await updateProfile(cred.user, { displayName: cleanName.slice(0, 120) }).catch(() => {});
+    }
+    await sendEmailVerification(cred.user).catch(() => {});
+    rememberGoogleAccount({
+      email: cred.user.email,
+      name: cleanName || cred.user.displayName,
+      photoUrl: cred.user.photoURL,
+    });
+    return cred.user;
+  } finally {
+    isSigningIn = false;
+  }
+}
+
+export async function sendPasswordReset(email: string): Promise<void> {
+  const auth = getFirebaseAuthSafe();
+  if (!auth) throw new Error('Firebase Auth unavailable');
+  await sendPasswordResetEmail(auth, email.trim());
+}
+
+export async function sendVerificationEmailToCurrentUser(): Promise<boolean> {
+  const auth = getFirebaseAuthSafe();
+  const user = auth?.currentUser;
+  if (!user || user.emailVerified) return false;
+  await sendEmailVerification(user);
+  return true;
+}
+
+export async function reloadCurrentUser(): Promise<User | null> {
+  const auth = getFirebaseAuthSafe();
+  const user = auth?.currentUser;
+  if (!user) return null;
+  await reload(user);
+  return auth.currentUser;
 }
 
 export async function signOutGoogle(): Promise<void> {

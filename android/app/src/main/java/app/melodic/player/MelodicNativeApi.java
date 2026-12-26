@@ -43,6 +43,7 @@ public final class MelodicNativeApi {
     private static final String YTM_ORIGIN = "https://music.youtube.com";
     private static final String YTM_SONGS_FILTER = "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D";
     private static final String YTM_ARTISTS_FILTER = "EgWKAQIgAWoMEA4QChADEAQQCRAF";
+    private static final String YTM_ALBUMS_FILTER = "EgWKAQIYAWoKEAMQBBAJEAoQBQ%3D%3D";
     private static final String YTM_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0";
 
@@ -128,9 +129,12 @@ public final class MelodicNativeApi {
             }
             if ("/api/search-collections".equals(path)) {
                 String q = trimOrEmpty(params.get("q"));
-                boolean artists = "artists".equals(params.get("type"));
+                String rawType = trimOrEmpty(params.get("type")).toLowerCase(Locale.ROOT);
+                String colType = "artists".equals(rawType)
+                    ? "artists"
+                    : ("albums".equals(rawType) ? "albums" : "playlists");
                 JSONObject out = new JSONObject();
-                out.put("items", q.isEmpty() ? new JSONArray() : searchYtMusicCollections(q, artists));
+                out.put("items", q.isEmpty() ? new JSONArray() : searchYtMusicCollections(q, colType));
                 return new ApiResult(200, out.toString());
             }
             if ("/api/yt-artist".equals(path)) {
@@ -1834,17 +1838,24 @@ public final class MelodicNativeApi {
     }
 
     private static void extractCollectionsRecursive(Object node, boolean artists, Set<String> seen, JSONArray out) throws Exception {
-        extractCollectionsRecursive(node, artists, seen, out, 24);
+        extractCollectionsRecursive(node, artists ? "artists" : "playlists", seen, out, 24);
     }
 
     private static void extractCollectionsRecursive(Object node, boolean artists, Set<String> seen, JSONArray out, int max) throws Exception {
+        extractCollectionsRecursive(node, artists ? "artists" : "playlists", seen, out, max);
+    }
+
+    private static void extractCollectionsRecursive(Object node, String type, Set<String> seen, JSONArray out, int max) throws Exception {
         if (node == null || out.length() >= max) return;
         if (node instanceof JSONArray) {
             JSONArray arr = (JSONArray) node;
-            for (int i = 0; i < arr.length(); i++) extractCollectionsRecursive(arr.opt(i), artists, seen, out, max);
+            for (int i = 0; i < arr.length(); i++) extractCollectionsRecursive(arr.opt(i), type, seen, out, max);
             return;
         }
         if (!(node instanceof JSONObject)) return;
+        boolean artists = "artists".equals(type);
+        boolean albums = "albums".equals(type);
+        String kind = artists ? "artist" : (albums ? "album" : "playlist");
         JSONObject obj = (JSONObject) node;
         JSONObject mr = obj.optJSONObject("musicResponsiveListItemRenderer");
         if (mr != null && !"MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT".equals(mr.optString("musicItemRendererDisplayPolicy", ""))) {
@@ -1852,7 +1863,9 @@ public final class MelodicNativeApi {
             String browseId = artists ? rawBrowseId.replaceFirst("^MPLA", "") : rawBrowseId;
             boolean ok = artists
                 ? browseId.matches("^UC[\\w-]+$")
-                : browseId.matches("^(?:VL[\\w-]+|(?:PL|RDCLAK|OLAK|RDAMPL|LM|SE)[\\w-]*)$");
+                : (albums
+                    ? browseId.matches("^MPRE[\\w-]+$")
+                    : browseId.matches("^(?:VL[\\w-]+|(?:PL|RDCLAK|OLAK|RDAMPL|LM|SE)[\\w-]*)$"));
             if (ok && !seen.contains(browseId)) {
                 seen.add(browseId);
                 JSONArray cols = mr.optJSONArray("flexColumns");
@@ -1875,8 +1888,8 @@ public final class MelodicNativeApi {
                 } catch (Exception ignored) {}
                 if (!title.isEmpty()) {
                     JSONObject item = new JSONObject();
-                    item.put("kind", artists ? "artist" : "playlist");
-                    item.put("id", artists ? browseId : browseId.replaceFirst("^VL", ""));
+                    item.put("kind", kind);
+                    item.put("id", (artists || albums) ? browseId : browseId.replaceFirst("^VL", ""));
                     item.put("title", title);
                     item.put("subtitle", subtitle);
                     item.put("cover", cover);
@@ -1905,7 +1918,9 @@ public final class MelodicNativeApi {
             String browseId = artists ? rawBrowseId.replaceFirst("^MPLA", "") : rawBrowseId;
             boolean ok = artists
                 ? browseId.matches("^UC[\\w-]+$")
-                : browseId.matches("^(?:VL[\\w-]+|(?:PL|RDCLAK|OLAK|RDAMPL|LM|SE)[\\w-]*)$");
+                : (albums
+                    ? browseId.matches("^MPRE[\\w-]+$")
+                    : browseId.matches("^(?:VL[\\w-]+|(?:PL|RDCLAK|OLAK|RDAMPL|LM|SE)[\\w-]*)$"));
             if (ok && !seen.contains(browseId)) {
                 seen.add(browseId);
                 String title = readRuns(mt.opt("title"));
@@ -1920,8 +1935,8 @@ public final class MelodicNativeApi {
                 } catch (Exception ignored) {}
                 if (!title.isEmpty()) {
                     JSONObject item = new JSONObject();
-                    item.put("kind", artists ? "artist" : "playlist");
-                    item.put("id", artists ? browseId : browseId.replaceFirst("^VL", ""));
+                    item.put("kind", kind);
+                    item.put("id", (artists || albums) ? browseId : browseId.replaceFirst("^VL", ""));
                     item.put("title", title);
                     item.put("subtitle", subtitle);
                     item.put("cover", cover);
@@ -1933,23 +1948,32 @@ public final class MelodicNativeApi {
         while (it.hasNext()) {
             String key = it.next();
             if ("musicResponsiveListItemRenderer".equals(key) || "musicTwoRowItemRenderer".equals(key)) continue;
-            extractCollectionsRecursive(obj.opt(key), artists, seen, out, max);
+            extractCollectionsRecursive(obj.opt(key), type, seen, out, max);
         }
     }
 
     private static JSONArray searchYtMusicCollections(String query, boolean artists) {
+        return searchYtMusicCollections(query, artists ? "artists" : "playlists");
+    }
+
+    private static JSONArray searchYtMusicCollections(String query, String type) {
         JSONArray out = new JSONArray();
         Set<String> seen = new HashSet<>();
-        String[] filters = artists
-            ? new String[] { YTM_ARTISTS_FILTER }
-            : new String[] { "EgeKAQQoAEABagwQDhAKEAMQBBAJEAU%3D", "EgeKAQQoADgBagwQDhAKEAMQBBAJEAU%3D" };
+        String[] filters;
+        if ("artists".equals(type)) {
+            filters = new String[] { YTM_ARTISTS_FILTER };
+        } else if ("albums".equals(type)) {
+            filters = new String[] { YTM_ALBUMS_FILTER };
+        } else {
+            filters = new String[] { "EgeKAQQoAEABagwQDhAKEAMQBBAJEAU%3D", "EgeKAQQoADgBagwQDhAKEAMQBBAJEAU%3D" };
+        }
         for (String params : filters) {
             try {
                 JSONObject body = new JSONObject();
                 body.put("query", query);
                 body.put("params", params);
                 JSONObject data = ytmPost("search", body, 4500);
-                if (data != null) extractCollectionsRecursive(data, artists, seen, out);
+                if (data != null) extractCollectionsRecursive(data, type, seen, out, 24);
             } catch (Exception ignored) {}
         }
         return out;

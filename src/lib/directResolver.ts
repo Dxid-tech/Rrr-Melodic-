@@ -1,5 +1,5 @@
 import type { Track } from '../types.ts';
-import { resolveBackendUrl } from './androidBridge.ts';
+import { isAndroidApkRuntime, resolveBackendUrl } from './androidBridge.ts';
 
 const BACKEND_COOLDOWN_MS = 20_000;
 let backendDownUntil = 0;
@@ -87,7 +87,8 @@ export async function safeApiFetchJson<T>(
   pathWithQuery: string,
   init?: RequestInit & { timeoutMs?: number }
 ): Promise<T | null> {
-  if (isBackendDown()) return null;
+  const inApk = isAndroidApkRuntime();
+  if (!inApk && isBackendDown()) return null;
   if (init?.signal?.aborted) return null;
 
   const timeoutMs = init?.timeoutMs ?? 6000;
@@ -101,8 +102,10 @@ export async function safeApiFetchJson<T>(
 
   try {
     const { timeoutMs: _ignored, signal: _extSig, ...restInit } = init || {};
+    // Inside the Android APK, keep relative /api/* URLs so initAndroidBridge's fetch
+    // interceptor handles remote backend + native loopback fallback seamlessly.
     const effectiveUrl =
-      typeof pathWithQuery === 'string' && pathWithQuery.startsWith('/api/')
+      !inApk && typeof pathWithQuery === 'string' && pathWithQuery.startsWith('/api/')
         ? resolveBackendUrl(pathWithQuery)
         : pathWithQuery;
     const res = await fetch(effectiveUrl, {
@@ -111,8 +114,8 @@ export async function safeApiFetchJson<T>(
     });
     const ct = (res.headers.get('content-type') || '').toLowerCase();
     if (!res.ok || !ct.includes('application/json')) {
-      // Only trip breaker if endpoint is missing (404) or returned HTML instead of JSON (static host)
-      if (!init?.signal?.aborted && (res.status === 404 || ct.includes('text/html'))) {
+      // Only trip breaker on web static hosts; APK always has its native loopback fallback.
+      if (!inApk && !init?.signal?.aborted && (res.status === 404 || ct.includes('text/html'))) {
         markBackendDown();
       }
       return null;

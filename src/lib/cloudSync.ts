@@ -354,7 +354,10 @@ export async function loadCloudUserData(uid: string): Promise<CloudUserData | nu
       const docPath = `${subsPath}/${docSnap.id}`;
       knownExistingDocs.add(docPath);
       const d = docSnap.data() as Record<string, unknown>;
-      const rawKind = d.kind === 'artist' ? 'artist' : 'playlist';
+      const rawKind: RemoteCollection['kind'] =
+        d.kind === 'artist' || d.kind === 'album' || d.kind === 'channel'
+          ? d.kind
+          : 'playlist';
       subscriptions.push({
         id: docSnap.id,
         kind: rawKind,
@@ -608,7 +611,10 @@ export async function syncCloudSubscriptions(
     const fields = {
       title: sanitizeString(sub.title, 200, 'Collection') || 'Collection',
       subtitle: sanitizeString(sub.subtitle, 200, ''),
-      kind: sub.kind === 'artist' ? 'artist' : 'playlist',
+      kind:
+        sub.kind === 'artist' || sub.kind === 'album' || sub.kind === 'channel'
+          ? sub.kind
+          : 'playlist',
       platform: 'youtube',
       cover: sanitizeHttpsUrl(sub.cover, 600),
       url: '',

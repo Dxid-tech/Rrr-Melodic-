@@ -220,6 +220,7 @@ export interface GoogleAccount {
   name?: string;
   photoUrl?: string;
   provider?: string;
+  emailVerified?: boolean;
   connectedAt: number;
 }
 

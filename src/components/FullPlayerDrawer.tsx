@@ -9,6 +9,7 @@ import {
   FileText,
   Headphones,
   Infinity as InfinityIcon,
+  Info,
   Languages,
   ListMusic,
   ListPlus,
@@ -1814,7 +1815,7 @@ export const FullPlayerDrawer: React.FC<FullPlayerDrawerProps> = ({
       {/* Top Scrim & Controls */}
       <header className={`relative z-20 flex flex-col px-4 ${partial ? 'pt-1 pb-1' : 'pt-safe-top pb-2'} bg-gradient-to-b from-black/80 via-black/35 to-transparent shrink-0`}>
         <div className="w-10 h-1 rounded-full bg-white/30 mx-auto mt-1 mb-1.5" aria-hidden="true" />
-        <div className="flex items-center justify-between gap-2 min-h-[44px]">
+        <div className="flex items-start justify-between gap-2 min-h-[44px]">
           <button
             type="button"
             onClick={onClose}
@@ -1824,16 +1825,24 @@ export const FullPlayerDrawer: React.FC<FullPlayerDrawerProps> = ({
             <ChevronDown className="w-6 h-6" />
           </button>
 
-          <CodecFormatBadge
-            specs={codecSpecs}
-            accentColor={accentColor}
-            isPlaying={isPlaying}
-            es={es}
-            onClick={() => setDetailsOpen(true)}
-            className="relative z-10 flex-1 min-w-0 max-w-full mx-1"
-          />
+          <div className="relative z-10 flex flex-col items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setDetailsOpen(true)}
+              className="relative min-w-[44px] min-h-[44px] w-11 h-11 flex items-center justify-center rounded-full bg-black/45 hover:bg-black/75 backdrop-blur-md text-zinc-200 hover:text-white ring-1 ring-white/15 transition-all active:scale-95 shrink-0"
+              aria-label={translate(lang, 'details')}
+              title={codecSpecs.codecName ? `${translate(lang, 'details')} · ${codecSpecs.codecName}` : translate(lang, 'details')}
+            >
+              <Info className="w-[19px] h-[19px]" />
+              {isPlaying && (
+                <span
+                  className="absolute top-2 right-2 w-2 h-2 rounded-full ring-1 ring-black/80"
+                  style={{ backgroundColor: accentColor, boxShadow: `0 0 6px ${accentColor}` }}
+                  aria-hidden="true"
+                />
+              )}
+            </button>
 
-          <div className="relative z-10 flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={onToggleLike}

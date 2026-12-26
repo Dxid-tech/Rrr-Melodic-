@@ -133,7 +133,14 @@ import {
   saveBackupWithFolderSupport,
   writeBlobToConfiguredFolder,
 } from './lib/folderStorage';
-import { getGoogleYouTubeToken, initGoogleAuth, signInWithGoogle, signOutGoogle } from './lib/googleAuth';
+import {
+  getGoogleYouTubeToken,
+  initGoogleAuth,
+  reloadCurrentUser,
+  sendVerificationEmailToCurrentUser,
+  signInWithGoogle,
+  signOutGoogle,
+} from './lib/googleAuth';
 import { getQuotaExceededMessage, isQuotaExceededError, testConnection } from './lib/firebase';
 import {
   deleteCloudPlaylist,
@@ -1522,7 +1529,8 @@ export default function App() {
           email: user.email || undefined,
           name: user.displayName || undefined,
           photoUrl: user.photoURL || undefined,
-          provider: 'google',
+          provider: user.providerData?.[0]?.providerId || 'google',
+          emailVerified: Boolean(user.emailVerified),
           connectedAt: Date.now(),
         };
         setGoogleAccount(acc);
@@ -1561,6 +1569,16 @@ export default function App() {
   // Hydrate Melodic state from Firestore once per authenticated Firebase session
   useEffect(() => {
     if (!firebaseUid || cloudHydratedRef.current === firebaseUid) return;
+    const es = resolveLanguage(lang) === 'es';
+    if (googleAccount?.emailVerified === false) {
+      setCloudSyncStatus('idle');
+      setCloudSyncError(
+        es
+          ? 'Verifica tu correo electrónico para activar la sincronización con Firebase.'
+          : 'Verify your email address to enable Firebase sync.'
+      );
+      return;
+    }
     let active = true;
     setCloudSyncStatus('syncing');
     setCloudSyncError(null);
@@ -1691,7 +1709,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [firebaseUid, lang]);
+  }, [firebaseUid, googleAccount?.emailVerified, lang]);
 
   const pushAllToFirebaseCloud = useCallback(
     async (uid: string, force = false): Promise<boolean> => {
@@ -1789,12 +1807,12 @@ export default function App() {
 
   // Debounced auto-sync to Firestore whenever user library/preferences change
   useEffect(() => {
-    if (!firebaseUid || cloudHydratedRef.current !== firebaseUid) return;
+    if (!firebaseUid || cloudHydratedRef.current !== firebaseUid || googleAccount?.emailVerified === false) return;
     const timer = window.setTimeout(() => {
       void pushAllToFirebaseCloud(firebaseUid, false);
     }, 2500);
     return () => window.clearTimeout(timer);
-  }, [firebaseUid, pushAllToFirebaseCloud]);
+  }, [firebaseUid, googleAccount?.emailVerified, pushAllToFirebaseCloud]);
 
   const activeList = useMemo(() => (isShuffle ? shuffledQueue : queue), [isShuffle, shuffledQueue, queue]);
 
@@ -2794,11 +2812,25 @@ export default function App() {
         let nextCont = apiData?.continuation || null;
         let nextOffset = Number(apiData?.nextOffset) || foundTracks.length;
         let hasMore = Boolean(apiData?.hasMore || isDiscoverMode);
-        if (!foundTracks.length) {
-          foundTracks = await searchMusicDirectClient(effectiveQ, 24, controller?.signal, 1);
+        if (foundTracks.length < 6) {
+          const directTracks = await searchMusicDirectClient(effectiveQ, 24, controller?.signal, 1);
           if (reqSeq !== searchRequestSeqRef.current) return;
-          hasMore = foundTracks.length >= 8 || isDiscoverMode;
-          nextCont = null;
+          if (directTracks.length) {
+            const seenKeys = new Set(
+              foundTracks.map((t) => `${String(t.title || '').toLowerCase()}::${String(t.artist || '').toLowerCase()}`)
+            );
+            const extras = directTracks.filter((t) => {
+              const key = `${String(t.title || '').toLowerCase()}::${String(t.artist || '').toLowerCase()}`;
+              if (seenKeys.has(key)) return false;
+              seenKeys.add(key);
+              return true;
+            });
+            foundTracks = [...foundTracks, ...extras];
+          }
+          if (!apiData?.tracks?.length) {
+            hasMore = foundTracks.length >= 8 || isDiscoverMode;
+            nextCont = null;
+          }
         }
         const cleaned = sanitizeSearchTracksHelper(foundTracks, fallbackLabel, fallbackPlat, reqSeq);
         setRemoteSearchTracks(cleaned);
@@ -2972,6 +3004,49 @@ export default function App() {
     }
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = window.setTimeout(async () => {
+      const buildFallbackCollections = async (
+        kindFilter: 'all' | 'artists' | 'albums' | 'playlists'
+      ): Promise<RemoteCollection[]> => {
+        const directTracks = await searchMusicDirectClient(effectiveQ, 24, controller?.signal, 1);
+        if (!directTracks.length) return [];
+        const fallback: RemoteCollection[] = [];
+        const seenArtists = new Set<string>();
+        const seenAlbums = new Set<string>();
+        if (kindFilter === 'all' || kindFilter === 'artists') {
+          for (const t of directTracks) {
+            const name = String(t.artist || '').trim();
+            const key = name.toLowerCase();
+            if (!name || name === 'Unknown Artist' || seenArtists.has(key)) continue;
+            seenArtists.add(key);
+            fallback.push({
+              kind: 'artist',
+              id: `ytq_artist_${encodeURIComponent(name)}`,
+              title: name,
+              subtitle: resolveLanguage(lang) === 'es' ? 'Artista · Música remota' : 'Artist · Remote music',
+              cover: t.cover || '',
+            });
+            if (seenArtists.size >= 8) break;
+          }
+        }
+        if (kindFilter === 'all' || kindFilter === 'albums') {
+          for (const t of directTracks) {
+            const title = String(t.album || '').trim();
+            const key = `${title.toLowerCase()}::${String(t.artist || '').toLowerCase()}`;
+            if (!title || title === 'Single' || title === 'Audius' || seenAlbums.has(key)) continue;
+            seenAlbums.add(key);
+            fallback.push({
+              kind: 'album',
+              id: `ytq_album_${encodeURIComponent(`${t.artist} ${title}`)}`,
+              title,
+              subtitle: String(t.artist || '').trim(),
+              cover: t.cover || '',
+            });
+            if (seenAlbums.size >= 8) break;
+          }
+        }
+        return fallback;
+      };
+
       if (searchChip === 'all') {
         const [artRes, albRes, plRes] = await Promise.all([
           safeApiFetchJson<{ items?: RemoteCollection[] }>(
@@ -2988,11 +3063,18 @@ export default function App() {
           ),
         ]);
         if (seq !== remoteColSeqRef.current || controller?.signal.aborted) return;
-        const merged = [
+        let merged = [
           ...(Array.isArray(artRes?.items) ? artRes!.items!.slice(0, 12) : []),
           ...(Array.isArray(albRes?.items) ? albRes!.items!.slice(0, 12) : []),
           ...(Array.isArray(plRes?.items) ? plRes!.items!.slice(0, 12) : []),
         ];
+        if (!merged.some((item) => item.kind === 'artist') && effectiveQ.length >= 2) {
+          const fallbackItems = await buildFallbackCollections('all');
+          if (seq !== remoteColSeqRef.current || controller?.signal.aborted) return;
+          if (fallbackItems.length) {
+            merged = [...merged, ...fallbackItems];
+          }
+        }
         setRemoteCollections(merged);
         setRemoteColCont(null);
         setRemoteColHasMore(false);
@@ -3009,7 +3091,12 @@ export default function App() {
         { signal: controller?.signal, timeoutMs: 8000 }
       );
       if (seq !== remoteColSeqRef.current || controller?.signal.aborted) return;
-      setRemoteCollections(Array.isArray(data?.items) ? data!.items! : []);
+      let items = Array.isArray(data?.items) ? data!.items! : [];
+      if (!items.length && (colType === 'artists' || colType === 'albums') && effectiveQ.length >= 2) {
+        items = await buildFallbackCollections(colType);
+        if (seq !== remoteColSeqRef.current || controller?.signal.aborted) return;
+      }
+      setRemoteCollections(items);
       setRemoteColCont(data?.continuation || null);
       setRemoteColHasMore(Boolean(data?.hasMore && data?.continuation));
     }, rawQ ? 260 : 120);
@@ -3017,7 +3104,7 @@ export default function App() {
       window.clearTimeout(timer);
       controller?.abort();
     };
-  }, [activeTab, searchQuery, searchChip, searchRefreshTick, searchDiscoverSeed]);
+  }, [activeTab, searchQuery, searchChip, searchRefreshTick, searchDiscoverSeed, lang]);
 
   const handleLoadMoreRemoteCollections = useCallback(async () => {
     if (!remoteColCont || remoteColLoadingMore) return;
@@ -3916,8 +4003,26 @@ export default function App() {
         });
         return;
       }
+      if (item.kind === 'artist' && item.id.startsWith('ytq_artist_')) {
+        setOpenArtistFocus({
+          title: item.title || 'Artista',
+          subtitle: item.subtitle,
+          cover: item.cover || '',
+        });
+        return;
+      }
       let tracks: Track[] = [];
-      if (item.kind === 'playlist' || item.kind === 'album') {
+      if (item.id.startsWith('ytq_album_')) {
+        const albumQuery = [item.subtitle, item.title].filter(Boolean).join(' ').trim() || item.title;
+        const data = await safeApiFetchJson<{ tracks?: Track[] }>(
+          `/api/search?q=${encodeURIComponent(albumQuery)}`,
+          { timeoutMs: 8000 }
+        );
+        tracks = data?.tracks || [];
+        if (!tracks.length) {
+          tracks = await searchMusicDirectClient(albumQuery, 24);
+        }
+      } else if (item.kind === 'playlist' || item.kind === 'album') {
         const data = await safeApiFetchJson<{ tracks?: Track[] }>(
           `/api/playlist?listId=${encodeURIComponent(item.id)}`,
           { timeoutMs: 15000 }
@@ -3929,6 +4034,9 @@ export default function App() {
           { timeoutMs: 8000 }
         );
         tracks = data?.tracks || [];
+        if (!tracks.length) {
+          tracks = await searchMusicDirectClient(item.title, 24);
+        }
       }
       tracks = tracks.filter((t) => !isTrackHidden(t, hiddenTrackIds) && !isUnavailableTrack(t, unavailableVideoIdsRef.current));
       if (!tracks.length) {
@@ -4958,6 +5066,7 @@ export default function App() {
         name: user.displayName || undefined,
         photoUrl: user.photoURL || undefined,
         provider: 'google',
+        emailVerified: true,
         connectedAt: Date.now(),
       };
       setGoogleAccount(acc);
@@ -8581,6 +8690,9 @@ export default function App() {
               }}
               googleAccount={googleAccount}
               googleSignedIn={googleSignedIn}
+              cloudSyncStatus={cloudSyncStatus}
+              cloudSyncError={cloudSyncError}
+              onOpenFirebaseAccount={() => setActiveSheet('ytmusicLogin')}
               onGoogleAccountUpdated={(acc) => {
                 setGoogleSignedIn(true);
                 setGoogleAccount(acc);
@@ -9579,10 +9691,57 @@ export default function App() {
         }}
         cloudSyncStatus={cloudSyncStatus}
         cloudSyncError={cloudSyncError}
+        onResendVerificationEmail={async () => {
+          const es = resolveLanguage(lang) === 'es';
+          const sent = await sendVerificationEmailToCurrentUser();
+          showToast(
+            sent
+              ? es
+                ? 'Correo de verificación enviado'
+                : 'Verification email sent'
+              : es
+              ? 'Tu correo ya está verificado'
+              : 'Your email is already verified'
+          );
+        }}
+        onRefreshEmailVerification={async () => {
+          const es = resolveLanguage(lang) === 'es';
+          const refreshed = await reloadCurrentUser();
+          if (refreshed?.emailVerified) {
+            const acc: GoogleAccount = {
+              email: refreshed.email || undefined,
+              name: refreshed.displayName || undefined,
+              photoUrl: refreshed.photoURL || undefined,
+              provider: refreshed.providerData?.[0]?.providerId || 'password',
+              emailVerified: true,
+              connectedAt: Date.now(),
+            };
+            setGoogleAccount(acc);
+            writeStorage('melodic_yt_account', JSON.stringify(acc));
+            cloudHydratedRef.current = null;
+            setCloudSyncError(null);
+            showToast(es ? 'Correo verificado · Sincronizando…' : 'Email verified · Syncing…');
+            return true;
+          }
+          showToast(
+            es
+              ? 'Aún no aparece verificado. Revisa tu bandeja de entrada.'
+              : 'Not verified yet. Check your inbox.'
+          );
+          return false;
+        }}
         onSyncFirebaseCloud={
           firebaseUid
             ? async () => {
                 const es = resolveLanguage(lang) === 'es';
+                if (googleAccount?.emailVerified === false) {
+                  showToast(
+                    es
+                      ? 'Verifica tu correo electrónico antes de sincronizar'
+                      : 'Verify your email before syncing'
+                  );
+                  return;
+                }
                 const ok = await pushAllToFirebaseCloud(firebaseUid, true);
                 showToast(
                   ok

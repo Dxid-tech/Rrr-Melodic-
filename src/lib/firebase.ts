@@ -1,6 +1,12 @@
 import { getApp, getApps, initializeApp, type FirebaseApp } from 'firebase/app';
 import { getAuth, type Auth } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore, type Firestore } from 'firebase/firestore';
+import {
+  doc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  type Firestore,
+} from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 let cachedApp: FirebaseApp | null = null;
@@ -66,13 +72,25 @@ export function getFirestoreDbSafe(): Firestore | null {
   if (cachedDb) return cachedDb;
   const app = getFirebaseAppSafe();
   if (!app) return null;
+  const dbId = (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId;
   try {
-    const dbId = (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId;
-    cachedDb = dbId ? getFirestore(app, dbId) : getFirestore(app);
+    cachedDb = initializeFirestore(
+      app,
+      {
+        experimentalForceLongPolling: true,
+        experimentalLongPollingOptions: { timeoutSeconds: 15 },
+      },
+      dbId
+    );
     return cachedDb;
-  } catch (err) {
-    console.warn('[Melodic] Firestore initialization skipped:', err);
-    return null;
+  } catch {
+    try {
+      cachedDb = dbId ? getFirestore(app, dbId) : getFirestore(app);
+      return cachedDb;
+    } catch (err) {
+      console.warn('[Melodic] Firestore initialization skipped:', err);
+      return null;
+    }
   }
 }
 

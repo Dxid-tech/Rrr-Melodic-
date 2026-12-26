@@ -86,8 +86,12 @@ import { fetchGmailSyncSummary, type GmailSyncSummary } from '../lib/gmailSync';
 import {
   authorizeGoogleGmail,
   authorizeGoogleYouTube,
+  formatFirebaseAuthError,
   getGoogleGmailToken,
   getGoogleYouTubeToken,
+  registerWithEmail,
+  sendPasswordReset,
+  signInWithEmail,
   signInWithGoogle,
 } from '../lib/googleAuth';
 import { SavedGoogleAccountsList } from './SavedGoogleAccountsList';
@@ -942,6 +946,8 @@ interface SheetsAndModalsProps {
   cloudSyncStatus?: 'idle' | 'syncing' | 'synced' | 'error';
   cloudSyncError?: string | null;
   onSyncFirebaseCloud?: () => Promise<void>;
+  onResendVerificationEmail?: () => Promise<void>;
+  onRefreshEmailVerification?: () => Promise<boolean>;
   onImportYtmTracks?: (tracks: Track[], sourceName: string) => void;
   onYtmSessionChange?: (status: YtmSessionStatus) => void;
   onEnsureYtmAddon?: (status: YtmSessionStatus | null, gmailEmail?: string) => void;
@@ -1047,6 +1053,8 @@ export const SheetsAndModals: React.FC<SheetsAndModalsProps> = ({
   cloudSyncStatus = 'idle',
   cloudSyncError = null,
   onSyncFirebaseCloud,
+  onResendVerificationEmail,
+  onRefreshEmailVerification,
   onImportYtmTracks,
   onYtmSessionChange,
   onEnsureYtmAddon,
@@ -1111,6 +1119,14 @@ export const SheetsAndModals: React.FC<SheetsAndModalsProps> = ({
     songs: number;
   } | null>(null);
   const [gmailModalErr, setGmailModalErr] = useState<string | null>(null);
+  const [emailAuthOpen, setEmailAuthOpen] = useState(false);
+  const [emailAuthMode, setEmailAuthMode] = useState<'signin' | 'register'>('signin');
+  const [emailAuthName, setEmailAuthName] = useState('');
+  const [emailAuthAddress, setEmailAuthAddress] = useState('');
+  const [emailAuthPassword, setEmailAuthPassword] = useState('');
+  const [emailAuthBusy, setEmailAuthBusy] = useState(false);
+  const [emailAuthMsg, setEmailAuthMsg] = useState<string | null>(null);
+  const [verifyingEmail, setVerifyingEmail] = useState(false);
 
 
   const [editTitle, setEditTitle] = useState('');
@@ -3742,12 +3758,13 @@ export const SheetsAndModals: React.FC<SheetsAndModalsProps> = ({
                 <SavedGoogleAccountsList
                   es={es}
                   activeEmail={null}
-                  busy={signingInYt}
+                  busy={signingInYt || emailAuthBusy}
                   accentColor={accentColor}
                   showAddWhenEmpty={false}
                   onSelectAccount={async (email) => {
                     setSigningInYt(true);
                     setGmailModalErr(null);
+                    setEmailAuthMsg(null);
                     setGmailModalSummary(null);
                     setYtModalSummary(null);
                     try {
@@ -3758,23 +3775,225 @@ export const SheetsAndModals: React.FC<SheetsAndModalsProps> = ({
                           name: authRes.user.displayName || undefined,
                           photoUrl: authRes.user.photoURL || undefined,
                           provider: 'google',
+                          emailVerified: true,
                           connectedAt: Date.now(),
                         });
                       }
                     } catch (err) {
-                      setGmailModalErr(
-                        err instanceof Error
-                          ? err.message
-                          : es
-                          ? 'No se pudo cambiar de cuenta.'
-                          : 'Could not switch account.'
-                      );
+                      setGmailModalErr(formatFirebaseAuthError(err, es));
                     } finally {
                       setSigningInYt(false);
                     }
                   }}
                   onAddAccount={() => void onGoogleSignIn()}
                 />
+
+                <div className="pt-1 border-t border-white/10">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEmailAuthOpen((v) => !v);
+                      setGmailModalErr(null);
+                      setEmailAuthMsg(null);
+                    }}
+                    className="w-full h-10 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] text-xs font-semibold text-zinc-200 flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <Mail className="w-4 h-4" />
+                    <span>
+                      {emailAuthOpen
+                        ? es
+                          ? 'Ocultar acceso con correo'
+                          : 'Hide email sign-in'
+                        : es
+                        ? 'Acceder con correo y contraseña'
+                        : 'Sign in with email & password'}
+                    </span>
+                  </button>
+
+                  {emailAuthOpen && (
+                    <form
+                      className="mt-2.5 space-y-2 rounded-xl bg-zinc-950/70 border border-white/10 p-3"
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        if (!emailAuthAddress.trim() || !emailAuthPassword) {
+                          setGmailModalErr(
+                            es
+                              ? 'Completa tu correo y contraseña.'
+                              : 'Enter your email and password.'
+                          );
+                          return;
+                        }
+                        setEmailAuthBusy(true);
+                        setGmailModalErr(null);
+                        setEmailAuthMsg(null);
+                        try {
+                          const user =
+                            emailAuthMode === 'register'
+                              ? await registerWithEmail(
+                                  emailAuthAddress,
+                                  emailAuthPassword,
+                                  emailAuthName
+                                )
+                              : await signInWithEmail(emailAuthAddress, emailAuthPassword);
+                          onGoogleAccountUpdated?.({
+                            email: user.email || emailAuthAddress.trim(),
+                            name: user.displayName || emailAuthName.trim() || undefined,
+                            photoUrl: user.photoURL || undefined,
+                            provider: 'password',
+                            emailVerified: Boolean(user.emailVerified),
+                            connectedAt: Date.now(),
+                          });
+                          setEmailAuthPassword('');
+                          if (emailAuthMode === 'register' && !user.emailVerified) {
+                            onShowToast?.(
+                              es
+                                ? 'Cuenta creada. Revisa tu correo para verificarla.'
+                                : 'Account created. Check your email to verify.'
+                            );
+                          } else {
+                            onShowToast?.(
+                              es
+                                ? `Conectado como ${user.email || emailAuthAddress.trim()}`
+                                : `Signed in as ${user.email || emailAuthAddress.trim()}`
+                            );
+                          }
+                        } catch (err) {
+                          setGmailModalErr(formatFirebaseAuthError(err, es));
+                        } finally {
+                          setEmailAuthBusy(false);
+                        }
+                      }}
+                    >
+                      <div className="flex gap-1 p-0.5 rounded-lg bg-white/[0.06]">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEmailAuthMode('signin');
+                            setGmailModalErr(null);
+                            setEmailAuthMsg(null);
+                          }}
+                          className={`flex-1 h-8 rounded-md text-xs font-semibold transition-colors ${
+                            emailAuthMode === 'signin'
+                              ? 'bg-white text-black'
+                              : 'text-zinc-300 hover:text-white'
+                          }`}
+                        >
+                          {es ? 'Iniciar sesión' : 'Sign in'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEmailAuthMode('register');
+                            setGmailModalErr(null);
+                            setEmailAuthMsg(null);
+                          }}
+                          className={`flex-1 h-8 rounded-md text-xs font-semibold transition-colors ${
+                            emailAuthMode === 'register'
+                              ? 'bg-white text-black'
+                              : 'text-zinc-300 hover:text-white'
+                          }`}
+                        >
+                          {es ? 'Crear cuenta' : 'Create account'}
+                        </button>
+                      </div>
+
+                      {emailAuthMode === 'register' && (
+                        <input
+                          type="text"
+                          value={emailAuthName}
+                          onChange={(e) => setEmailAuthName(e.target.value)}
+                          placeholder={es ? 'Nombre (opcional)' : 'Name (optional)'}
+                          className="w-full h-10 px-3 rounded-lg bg-zinc-900 border border-white/10 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-white/30"
+                          autoComplete="name"
+                        />
+                      )}
+
+                      <input
+                        type="email"
+                        required
+                        value={emailAuthAddress}
+                        onChange={(e) => setEmailAuthAddress(e.target.value)}
+                        placeholder={es ? 'tu@correo.com' : 'you@email.com'}
+                        className="w-full h-10 px-3 rounded-lg bg-zinc-900 border border-white/10 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-white/30"
+                        autoComplete="email"
+                      />
+
+                      <input
+                        type="password"
+                        required
+                        minLength={6}
+                        value={emailAuthPassword}
+                        onChange={(e) => setEmailAuthPassword(e.target.value)}
+                        placeholder={es ? 'Contraseña (mín. 6)' : 'Password (min 6)'}
+                        className="w-full h-10 px-3 rounded-lg bg-zinc-900 border border-white/10 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-white/30"
+                        autoComplete={emailAuthMode === 'register' ? 'new-password' : 'current-password'}
+                      />
+
+                      <button
+                        type="submit"
+                        disabled={emailAuthBusy}
+                        className="w-full h-10 rounded-lg text-xs font-bold text-black transition-opacity disabled:opacity-60"
+                        style={{ backgroundColor: accentColor }}
+                      >
+                        {emailAuthBusy
+                          ? es
+                            ? 'Conectando…'
+                            : 'Connecting…'
+                          : emailAuthMode === 'register'
+                          ? es
+                            ? 'Crear cuenta y sincronizar'
+                            : 'Create account & sync'
+                          : es
+                          ? 'Entrar y sincronizar'
+                          : 'Sign in & sync'}
+                      </button>
+
+                      {emailAuthMode === 'signin' && (
+                        <button
+                          type="button"
+                          disabled={emailAuthBusy}
+                          onClick={async () => {
+                            if (!emailAuthAddress.trim()) {
+                              setGmailModalErr(
+                                es
+                                  ? 'Escribe tu correo para restablecer la contraseña.'
+                                  : 'Enter your email to reset your password.'
+                              );
+                              return;
+                            }
+                            setEmailAuthBusy(true);
+                            setGmailModalErr(null);
+                            try {
+                              await sendPasswordReset(emailAuthAddress);
+                              setEmailAuthMsg(
+                                es
+                                  ? `Enviamos un enlace de recuperación a ${emailAuthAddress.trim()}.`
+                                  : `Password reset link sent to ${emailAuthAddress.trim()}.`
+                              );
+                            } catch (err) {
+                              setGmailModalErr(formatFirebaseAuthError(err, es));
+                            } finally {
+                              setEmailAuthBusy(false);
+                            }
+                          }}
+                          className="w-full py-1 text-[11px] text-zinc-400 hover:text-white transition-colors"
+                        >
+                          {es ? '¿Olvidaste tu contraseña?' : 'Forgot password?'}
+                        </button>
+                      )}
+
+                      {emailAuthMsg && (
+                        <p className="text-[11px] text-emerald-400 leading-snug">{emailAuthMsg}</p>
+                      )}
+                    </form>
+                  )}
+                </div>
+
+                {gmailModalErr && (
+                  <p className="text-xs text-rose-300 leading-snug bg-rose-500/10 border border-rose-400/25 rounded-xl px-3 py-2">
+                    {gmailModalErr}
+                  </p>
+                )}
               </div>
             ) : (
               <div className="space-y-3">
@@ -3950,6 +4169,58 @@ export const SheetsAndModals: React.FC<SheetsAndModalsProps> = ({
                   </div>
                 )}
 
+                {googleAccount?.emailVerified === false && (
+                  <div className="rounded-xl bg-amber-500/10 border border-amber-400/30 p-3 space-y-2">
+                    <p className="text-xs font-semibold text-amber-200">
+                      {es
+                        ? 'Verifica tu correo para sincronizar con Firebase'
+                        : 'Verify your email to sync with Firebase'}
+                    </p>
+                    <p className="text-[11px] text-amber-100/80 leading-snug">
+                      {es
+                        ? 'Abre el enlace enviado a tu correo y pulsa "Ya verifiqué" para activar tu biblioteca en la nube.'
+                        : 'Open the link sent to your email and tap "I verified" to enable cloud sync.'}
+                    </p>
+                    <div className="flex gap-2">
+                      {onResendVerificationEmail && (
+                        <button
+                          type="button"
+                          disabled={verifyingEmail}
+                          onClick={async () => {
+                            setVerifyingEmail(true);
+                            try {
+                              await onResendVerificationEmail();
+                            } finally {
+                              setVerifyingEmail(false);
+                            }
+                          }}
+                          className="flex-1 h-8 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] font-semibold text-white disabled:opacity-50"
+                        >
+                          {es ? 'Reenviar correo' : 'Resend email'}
+                        </button>
+                      )}
+                      {onRefreshEmailVerification && (
+                        <button
+                          type="button"
+                          disabled={verifyingEmail}
+                          onClick={async () => {
+                            setVerifyingEmail(true);
+                            try {
+                              await onRefreshEmailVerification();
+                            } finally {
+                              setVerifyingEmail(false);
+                            }
+                          }}
+                          className="flex-1 h-8 rounded-lg text-[11px] font-bold text-black disabled:opacity-50"
+                          style={{ backgroundColor: accentColor }}
+                        >
+                          {es ? 'Ya verifiqué' : 'I verified'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
                 {onSyncFirebaseCloud && (
                   <div className="rounded-xl bg-zinc-950/70 border border-white/10 p-3 flex items-center justify-between gap-3">
                     <div className="min-w-0">
@@ -3982,7 +4253,7 @@ export const SheetsAndModals: React.FC<SheetsAndModalsProps> = ({
                     </div>
                     <button
                       type="button"
-                      disabled={cloudSyncStatus === 'syncing'}
+                      disabled={cloudSyncStatus === 'syncing' || googleAccount?.emailVerified === false}
                       onClick={() => void onSyncFirebaseCloud()}
                       className="shrink-0 px-3 h-8 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] font-semibold text-white inline-flex items-center gap-1.5 disabled:opacity-50"
                     >

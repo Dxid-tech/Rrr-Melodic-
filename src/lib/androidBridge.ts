@@ -360,9 +360,17 @@ export function normalizeOriginUrl(raw: string): string {
   return `https://${trimmed}`;
 }
 
+const STALE_API_ORIGIN_RE = /ais-pre-ylnzeeqm6eayt2v5277cpi-104144595108/i;
+
 export function hasCustomAndroidApiOrigin(): boolean {
   try {
-    return Boolean(localStorage.getItem(API_ORIGIN_KEY)?.trim());
+    const saved = localStorage.getItem(API_ORIGIN_KEY)?.trim() || '';
+    if (!saved) return false;
+    if (STALE_API_ORIGIN_RE.test(saved)) {
+      localStorage.removeItem(API_ORIGIN_KEY);
+      return false;
+    }
+    return true;
   } catch {
     return false;
   }
@@ -372,8 +380,12 @@ export function getAndroidApiOrigin(): string {
   try {
     const saved = localStorage.getItem(API_ORIGIN_KEY);
     if (saved) {
-      const normalized = normalizeOriginUrl(saved);
-      if (normalized) return normalized;
+      if (STALE_API_ORIGIN_RE.test(saved)) {
+        localStorage.removeItem(API_ORIGIN_KEY);
+      } else {
+        const normalized = normalizeOriginUrl(saved);
+        if (normalized) return normalized;
+      }
     }
   } catch {
     // Ignore storage read errors
@@ -1435,12 +1447,37 @@ export function initAndroidBridge(): void {
       return nativeFetch(resolveBackendUrl(apiPath), init);
     }
 
-    // Only attempt remote server when the user explicitly configured a custom backend URL
+    const isEmptyCatalogResponse = async (resp: Response, reqPath: string): Promise<boolean> => {
+      if (
+        !reqPath.startsWith('/api/search') &&
+        !reqPath.startsWith('/api/yt-artist')
+      ) {
+        return false;
+      }
+      try {
+        const cloned = await resp.clone().json();
+        if (reqPath.startsWith('/api/search-collections')) {
+          return !Array.isArray(cloned?.items) || cloned.items.length === 0;
+        }
+        if (reqPath.startsWith('/api/search')) {
+          return !Array.isArray(cloned?.tracks) || cloned.tracks.length === 0;
+        }
+        if (reqPath.startsWith('/api/yt-artist')) {
+          return !cloned?.artist;
+        }
+      } catch {
+        return true;
+      }
+      return false;
+    };
+
+    // Prefer remote API when configured; fall back immediately to native loopback on failure or empty search/artist results
     const useConfiguredRemote = hasConfiguredRemoteApiOrigin();
+    let emptyRemoteResp: Response | null = null;
     if (useConfiguredRemote && Date.now() >= remoteApiBackoffUntil) {
       const targetUrl = `${getAndroidApiOrigin()}${apiPath}`;
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const timer = controller ? window.setTimeout(() => controller.abort(), 4500) : null;
+      const timer = controller ? window.setTimeout(() => controller.abort(), 5000) : null;
       try {
         const mergedSignal = init?.signal || controller?.signal;
         const remoteResp = await nativeFetch(targetUrl, {
@@ -1449,14 +1486,19 @@ export function initAndroidBridge(): void {
         });
         const contentType = remoteResp.headers.get('content-type') || '';
         if (remoteResp.ok && contentType.toLowerCase().includes('application/json')) {
-          return remoteResp;
+          if (await isEmptyCatalogResponse(remoteResp, apiPath)) {
+            emptyRemoteResp = remoteResp;
+          } else {
+            return remoteResp;
+          }
+        } else {
+          remoteApiBackoffUntil = Date.now() + 20_000;
         }
-        remoteApiBackoffUntil = Date.now() + 30_000;
       } catch {
         if (init?.signal?.aborted) {
           throw new DOMException('Aborted', 'AbortError');
         }
-        remoteApiBackoffUntil = Date.now() + 30_000;
+        remoteApiBackoffUntil = Date.now() + 20_000;
       } finally {
         if (timer) window.clearTimeout(timer);
       }
@@ -1464,7 +1506,16 @@ export function initAndroidBridge(): void {
 
     const nativeResp = await callNativeApiFallback(apiPath, init);
     if (nativeResp && nativeResp.status !== 404 && nativeResp.status < 500) {
-      return nativeResp;
+      if (!(await isEmptyCatalogResponse(nativeResp, apiPath))) {
+        return nativeResp;
+      }
+      if (!emptyRemoteResp) {
+        return nativeResp;
+      }
+    }
+
+    if (emptyRemoteResp) {
+      return emptyRemoteResp;
     }
 
     if (Date.now() >= remoteApiBackoffUntil) {
@@ -1493,7 +1544,7 @@ export function initAndroidBridge(): void {
 
     if (nativeResp) return nativeResp;
 
-    return new Response(JSON.stringify({ tracks: [], url: null, cover: null }), {
+    return new Response(JSON.stringify({ tracks: [], items: [], artist: null, url: null, cover: null }), {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
     });
