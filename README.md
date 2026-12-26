@@ -4,7 +4,7 @@ Reproductor multimedia híbrido (Web + Android APK con Capacitor) diseñado para
 
 ---
 
-## Novedades en la versión 2.0.8
+## Novedades en la versión v2.0.9
 
 - **Explorador completo de canales de YouTube (estilo Namida Player)**:
   - Nueva pestaña **Canales** en el buscador (y acceso directo pegando cualquier `@handle`, ID `UC...` o enlace de canal).
