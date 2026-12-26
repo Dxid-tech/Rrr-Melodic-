@@ -77,8 +77,8 @@ export function getFirestoreDbSafe(): Firestore | null {
     cachedDb = initializeFirestore(
       app,
       {
-        experimentalForceLongPolling: true,
-        experimentalLongPollingOptions: { timeoutSeconds: 15 },
+        experimentalAutoDetectLongPolling: true,
+        ignoreUndefinedProperties: true,
       },
       dbId
     );
@@ -142,6 +142,7 @@ export function getQuotaExceededMessage(es: boolean): string {
 
 export function testConnection(): void {
   if (connectionTested || typeof window === 'undefined') return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
   const db = getFirestoreDbSafe();
   if (!db) return;
   connectionTested = true;

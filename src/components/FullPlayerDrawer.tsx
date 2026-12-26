@@ -9,7 +9,6 @@ import {
   FileText,
   Headphones,
   Infinity as InfinityIcon,
-  Info,
   Languages,
   ListMusic,
   ListPlus,
@@ -39,6 +38,7 @@ import { CoverArt } from './CoverArt';
 import { CodecFormatBadge, resolveTrackCodecSpecs } from './CodecFormatBadge';
 import { LikeStarsIcon } from './LikeStarsIcon';
 import { LyricoIcon } from './LyricoIcon';
+import { MelodicBrandMark } from './MelodicBrandMark';
 import { autoMatchTrackWithLyrico } from '../lib/lyricoEngine';
 import { getPlayerSliderStyleLabel } from './PlayerSliderStyleModal';
 import { SlidingArtistText } from './SlidingArtistText';
@@ -1829,18 +1829,17 @@ export const FullPlayerDrawer: React.FC<FullPlayerDrawerProps> = ({
             <button
               type="button"
               onClick={() => setDetailsOpen(true)}
-              className="relative min-w-[44px] min-h-[44px] w-11 h-11 flex items-center justify-center rounded-full bg-black/45 hover:bg-black/75 backdrop-blur-md text-zinc-200 hover:text-white ring-1 ring-white/15 transition-all active:scale-95 shrink-0"
+              className="melodic-vinyl-badge min-w-[44px] min-h-[44px] w-11 h-11 transition-transform active:scale-95 shrink-0"
               aria-label={translate(lang, 'details')}
               title={codecSpecs.codecName ? `${translate(lang, 'details')} · ${codecSpecs.codecName}` : translate(lang, 'details')}
             >
-              <Info className="w-[19px] h-[19px]" />
-              {isPlaying && (
-                <span
-                  className="absolute top-2 right-2 w-2 h-2 rounded-full ring-1 ring-black/80"
-                  style={{ backgroundColor: accentColor, boxShadow: `0 0 6px ${accentColor}` }}
-                  aria-hidden="true"
-                />
-              )}
+              <span
+                className={`melodic-vinyl-ring ${isPlaying ? '' : 'melodic-vinyl-ring-paused'}`}
+                aria-hidden="true"
+              />
+              <span className="melodic-vinyl-inner flex items-center justify-center">
+                <MelodicBrandMark className="w-full h-full rounded-full pointer-events-none" />
+              </span>
             </button>
 
             <button

@@ -330,6 +330,10 @@ button.mix-neon-card:active {
   }
 }
 
+.melodic-vinyl-ring.melodic-vinyl-ring-paused {
+  animation-play-state: paused;
+}
+
 .mix-neon-inner {
   position: relative;
   z-index: 1;
