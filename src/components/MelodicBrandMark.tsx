@@ -1,7 +1,9 @@
 import React from 'react';
+import melodicLogoHd from '../assets/images/melodic_logo_hd_1798055501443.jpg';
+import melodicLogoMini from '../assets/images/melodic_logo_mini_1798055501369.jpg';
 
-export const MELODIC_LOGO_HD = '/src/assets/images/melodic_logo_hd_1798055501443.jpg';
-export const MELODIC_LOGO_MINI = '/src/assets/images/melodic_logo_mini_1798055501369.jpg';
+export const MELODIC_LOGO_HD = melodicLogoHd;
+export const MELODIC_LOGO_MINI = melodicLogoMini;
 
 interface MelodicBrandMarkProps {
   className?: string;

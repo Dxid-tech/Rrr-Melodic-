@@ -1,5 +1,5 @@
-import type { Playlist, Track } from '../types';
-import { resolveAndroidMediaStoreUrl } from './androidBridge';
+import type { Playlist, Track } from '../types.ts';
+import { resolveAndroidMediaStoreUrl } from './androidBridge.ts';
 
 const DB_NAME = 'melodic_db';
 const DB_VERSION = 3;

@@ -366,6 +366,29 @@ public class MelodicAudioPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void getAppProtectionStatus(PluginCall call) {
+        JSObject ret = new JSObject();
+        try {
+            org.json.JSONObject summary = AppProtection.getProtectionSummary();
+            ret.put("protected", summary.optBoolean("protected", false));
+            ret.put("obfuscated", summary.optBoolean("obfuscated", false));
+            ret.put("signatureValid", summary.optBoolean("signatureValid", false));
+            ret.put("packageValid", summary.optBoolean("packageValid", false));
+            ret.put("debuggable", summary.optBoolean("debuggable", false));
+            ret.put("debuggerDetected", summary.optBoolean("debuggerDetected", false));
+            ret.put("hookDetected", summary.optBoolean("hookDetected", false));
+            ret.put("tampered", summary.optBoolean("tampered", false));
+            ret.put("mode", summary.optString("mode", "Signature/Anti-Tamper"));
+            ret.put("certSha256Prefix", summary.optString("certSha256Prefix", ""));
+        } catch (Exception e) {
+            ret.put("protected", AppProtection.isProtectionActive());
+            ret.put("obfuscated", false);
+            ret.put("mode", "check-error");
+        }
+        call.resolve(ret);
+    }
+
+    @PluginMethod
     public void openYouTube(PluginCall call) {
         String videoId = call.getString("videoId", "");
         if (!videoId.matches("^[A-Za-z0-9_-]{11}$")) {

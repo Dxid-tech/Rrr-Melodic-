@@ -7,22 +7,34 @@
     <meta name="application-name" content="Melodic" />
     <meta name="format-detection" content="telephone=no" />
     <meta name="description" content="Android multi-source music player with 32-band DSP equalizer, live visualizer, folder library, and offline vault." />
-    <link rel="icon" href="/favicon.ico" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <meta property="og:title" content="Melodic" />
     <meta property="og:description" content="Android multi-source music player with 32-band DSP equalizer, live visualizer, folder library, and offline vault." />
+    <meta property="og:image" content="/pwa-512x512.png" />
     <meta property="og:type" content="website" />
-    <meta name="twitter:card" content="summary_large_image" />
     <meta name="theme-color" content="#070708" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Melodic" />
+    <link rel="manifest" href="/manifest.json" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
       rel="stylesheet"
     />
-    <script type="module" crossorigin src="/assets/index-153A013A.js"></script>
-    <link rel="stylesheet" crossorigin href="/assets/index-DYv-s6Av.css">
+    <script type="module" crossorigin src="/assets/index-DbLcuS7Q.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BMP3w1dZ.css">
   </head>
   <body class="bg-[#09090b] text-zinc-100 antialiased selection:bg-amber-500/30 selection:text-white">
     <div id="root"></div>
+    <script>
+      window.addEventListener('beforeinstallprompt', function (e) {
+        e.preventDefault();
+        window.__pwa_deferred_prompt = e;
+      });
+    </script>
   </body>
 </html>

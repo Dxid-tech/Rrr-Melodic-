@@ -1379,6 +1379,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         {subpage === 'edit_profile' && (
           <div className="rounded-2xl bg-zinc-900/70 border border-white/10 p-5 space-y-4">
+            <div className="flex items-center gap-3.5 pb-2 border-b border-white/5">
+              <MelodicBrandMark
+                variant="hd"
+                alt={draftName || 'Melodic'}
+                className="w-14 h-14 rounded-full border border-white/20 shadow-lg shrink-0"
+              />
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-white truncate">{draftName || 'Melodic'}</p>
+                <p className="text-xs text-zinc-400 truncate">{draftHandle || '@melodic_user'}</p>
+              </div>
+            </div>
             <div>
               <label className="block text-xs font-medium text-zinc-400 mb-1.5">{es ? 'Nombre' : 'Name'}</label>
               <input
@@ -2294,7 +2305,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               openPicker={openPicker}
               onToast={onToast}
             />
-            <M3Section title={es ? 'Controlador de audio' : 'Audio Driver'} accentColor={accentColor}>
+            <M3Section
+              title={es ? 'DSP de Android y reproductor' : 'Android DSP & Player'}
+              accentColor={accentColor}
+              defaultOpen={true}
+            >
               <M3Row
                 icon={Speaker}
                 label={es ? 'Controlador de audio' : 'Audio Driver'}
@@ -2358,7 +2373,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               />
             </M3Section>
 
-            <M3Section title="USB DAC Exclusive Mode" accentColor={accentColor} defaultOpen={false}>
+            <M3Section title="USB DAC Exclusive Mode" accentColor={accentColor} defaultOpen={true}>
               <M3ToggleRow
                 icon={Usb}
                 label="USB DAC Exclusive Mode"
@@ -2416,7 +2431,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               />
             </M3Section>
 
-            <M3Section title="Bluetooth Exclusive Mode" accentColor={accentColor} defaultOpen={false}>
+            <M3Section title="Bluetooth Exclusive Mode" accentColor={accentColor} defaultOpen={true}>
               <M3ToggleRow
                 icon={Bluetooth}
                 label="Bluetooth Exclusive Mode"
@@ -2456,7 +2471,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               />
             </M3Section>
 
-            <M3Section title="SoX Resampler & DSP" accentColor={accentColor} defaultOpen={false}>
+            <M3Section title="SoX Resampler & Android DSP" accentColor={accentColor} defaultOpen={true}>
               <M3Row
                 icon={Cpu}
                 label="Quality"
@@ -3920,17 +3935,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   />
                   <div className="min-w-0">
                     <p className="font-display text-lg font-bold text-white truncate">Melodic Android APK</p>
-                    <p className="text-xs text-zinc-400">app.melodic.player · Version 2.0.9 Debug · SDK 24–35</p>
+                    <p className="text-xs text-zinc-400">app.melodic.player · v2.0.9 (11) · R8 Protegido</p>
                   </div>
                 </div>
-                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30 shrink-0">
-                  {apkRuntime ? 'Android APK' : 'Web Preview'}
+                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shrink-0">
+                  {apkRuntime ? 'APK Protegido' : 'Acceso Restringido'}
                 </span>
+              </div>
+              <div className="mt-3 grid grid-cols-2 gap-2 text-[11px] pt-1 border-t border-white/5">
+                <div className="rounded-xl bg-white/[0.03] p-2 border border-white/5">
+                  <span className="text-zinc-500 block">{es ? 'Protección Compilado' : 'Build Protection'}</span>
+                  <span className="text-emerald-400 font-semibold">{es ? 'R8 / ProGuard Activo' : 'R8 / ProGuard Active'}</span>
+                </div>
+                <div className="rounded-xl bg-white/[0.03] p-2 border border-white/5">
+                  <span className="text-zinc-500 block">{es ? 'Acceso Web' : 'Web Access'}</span>
+                  <span className="text-amber-400 font-semibold">{es ? 'Anulado (Exclusivo APK)' : 'Blocked (APK Only)'}</span>
+                </div>
               </div>
               <p className="text-xs text-zinc-400 leading-relaxed pt-2">
                 {es
-                  ? 'Arquitectura nativa Capacitor para Android APK con acceso a almacenamiento de audio local, servicio de reproducción en primer plano, ecualizador DSP de 32 bandas, filtrado SoX y bóveda offline.'
-                  : 'Native Capacitor Android APK shell with local media storage permissions, foreground playback service, 32-band DSP equalizer, SoX filtering, and offline vault.'}
+                  ? 'Arquitectura nativa Capacitor para Android APK protegida con ofuscación R8, verificación de integridad, reproducción preparada para trabajar en segundo plano, ecualizador DSP de 32 bandas, filtrado SoX y motor de música remota.'
+                  : 'Native Capacitor Android APK shell protected with R8 obfuscation, integrity checks, background playback support, 32-band DSP equalizer, SoX filtering, and remote music engine.'}
               </p>
             </div>
 

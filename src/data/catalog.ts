@@ -1,4 +1,4 @@
-import type { Track } from '../types';
+import type { Track } from '../types.ts';
 
 export const HERO_BANNER_IMAGE = '/src/assets/images/hero_midnight_studio_1797095366055.jpg';
 

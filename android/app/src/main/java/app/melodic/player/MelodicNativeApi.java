@@ -133,6 +133,15 @@ public final class MelodicNativeApi {
                 out.put("items", q.isEmpty() ? new JSONArray() : searchYtMusicCollections(q, artists));
                 return new ApiResult(200, out.toString());
             }
+            if ("/api/yt-artist".equals(path)) {
+                String artistId = trimOrEmpty(params.get("id"));
+                String q = trimOrEmpty(params.get("q"));
+                if (artistId.isEmpty() && q.isEmpty()) {
+                    return new ApiResult(400, "{\"error\":\"Missing artist id or query\"}");
+                }
+                JSONObject res = fetchYtMusicArtist(artistId, q);
+                return new ApiResult(res.opt("artist") == JSONObject.NULL ? 404 : 200, res.toString());
+            }
             if ("/api/yt-audio".equals(path)) {
                 String videoId = trimOrEmpty(params.get("videoId"));
                 if (!videoId.matches("^[\\w-]{11}$")) {
@@ -1944,6 +1953,204 @@ public final class MelodicNativeApi {
             } catch (Exception ignored) {}
         }
         return out;
+    }
+
+    private static String pickLargestThumbUrl(JSONObject holder) {
+        if (holder == null) return "";
+        JSONObject inner = holder.optJSONObject("musicThumbnailRenderer");
+        if (inner == null) inner = holder.optJSONObject("croppedSquareThumbnailRenderer");
+        JSONObject thumbObj = inner != null ? inner.optJSONObject("thumbnail") : holder.optJSONObject("thumbnail");
+        JSONArray thumbs = thumbObj != null ? thumbObj.optJSONArray("thumbnails") : holder.optJSONArray("thumbnails");
+        if (thumbs == null || thumbs.length() == 0) return "";
+        String bestUrl = "";
+        int bestWidth = -1;
+        for (int i = 0; i < thumbs.length(); i++) {
+            JSONObject t = thumbs.optJSONObject(i);
+            if (t == null) continue;
+            String url = t.optString("url", "");
+            int width = t.optInt("width", 0);
+            if (!url.isEmpty() && width >= bestWidth) {
+                bestWidth = width;
+                bestUrl = url;
+            }
+        }
+        return bestUrl.replaceAll("=w\\d+-h\\d+[^&]*$", "=w800-h800-l90-rj");
+    }
+
+    private static JSONObject parseArtistShelfItem(JSONObject renderer, String forcedKind) {
+        if (renderer == null) return null;
+        JSONObject nav = renderer.optJSONObject("navigationEndpoint");
+        if (nav == null) {
+            JSONObject titleObj = renderer.optJSONObject("title");
+            JSONArray runs = titleObj != null ? titleObj.optJSONArray("runs") : null;
+            if (runs != null && runs.length() > 0 && runs.optJSONObject(0) != null) {
+                nav = runs.optJSONObject(0).optJSONObject("navigationEndpoint");
+            }
+        }
+        JSONObject browse = nav != null ? nav.optJSONObject("browseEndpoint") : null;
+        String browseId = browse != null ? trimOrEmpty(browse.optString("browseId", "")) : "";
+        if (browseId.isEmpty()) return null;
+        String title = readRuns(renderer.opt("title"));
+        if (title.isEmpty()) return null;
+        String subtitle = readRuns(renderer.opt("subtitle"));
+        String cover = pickLargestThumbUrl(renderer.optJSONObject("thumbnailRenderer"));
+        String kind = forcedKind;
+        if (kind == null || kind.isEmpty()) {
+            if (browseId.startsWith("UC")) kind = "artist";
+            else if (browseId.startsWith("MPRE")) kind = "album";
+            else kind = "playlist";
+        }
+        try {
+            JSONObject item = new JSONObject();
+            item.put("id", browseId);
+            item.put("kind", kind);
+            item.put("title", title);
+            item.put("subtitle", subtitle);
+            item.put("cover", cover);
+            return item;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static JSONObject fetchYtMusicArtist(String rawId, String rawQuery) {
+        JSONObject result = new JSONObject();
+        JSONArray topSongs = new JSONArray();
+        JSONArray albums = new JSONArray();
+        JSONArray singles = new JSONArray();
+        JSONArray playlists = new JSONArray();
+        JSONArray videos = new JSONArray();
+        JSONArray relatedArtists = new JSONArray();
+        try {
+            String artistId = rawId != null && rawId.matches("^UC[\\w-]{20,26}$") ? rawId : "";
+            if (artistId.isEmpty() && !rawQuery.isEmpty()) {
+                JSONArray found = searchYtMusicCollections(rawQuery, true);
+                for (int i = 0; i < found.length(); i++) {
+                    JSONObject item = found.optJSONObject(i);
+                    if (item == null) continue;
+                    String cid = trimOrEmpty(item.optString("id", ""));
+                    if (cid.matches("^UC[\\w-]{20,26}$")) {
+                        artistId = cid;
+                        break;
+                    }
+                }
+            }
+            if (artistId.isEmpty()) {
+                result.put("artist", JSONObject.NULL);
+                result.put("topSongs", topSongs);
+                result.put("albums", albums);
+                result.put("singles", singles);
+                result.put("playlists", playlists);
+                result.put("videos", videos);
+                result.put("relatedArtists", relatedArtists);
+                return result;
+            }
+
+            JSONObject body = new JSONObject();
+            body.put("browseId", artistId);
+            JSONObject data = ytmPost("browse", body, 8500);
+            JSONObject headerWrap = data != null ? data.optJSONObject("header") : null;
+            JSONObject header = null;
+            if (headerWrap != null) {
+                header = headerWrap.optJSONObject("musicImmersiveHeaderRenderer");
+                if (header == null) header = headerWrap.optJSONObject("musicVisualHeaderRenderer");
+                if (header == null) header = headerWrap.optJSONObject("musicDetailHeaderRenderer");
+            }
+            String name = header != null ? readRuns(header.opt("title")) : "";
+            if (name.isEmpty()) name = !rawQuery.isEmpty() ? rawQuery : "Artista";
+            String banner = header != null ? pickLargestThumbUrl(header.optJSONObject("thumbnail")) : "";
+            String cover = header != null ? pickLargestThumbUrl(header.optJSONObject("foregroundThumbnail")) : "";
+            if (cover.isEmpty()) cover = banner;
+            String description = header != null ? readRuns(header.opt("description")) : "";
+            String subscribers = "";
+            if (header != null) {
+                JSONObject subBtn = header.optJSONObject("subscriptionButton");
+                JSONObject subRend = subBtn != null ? subBtn.optJSONObject("subscribeButtonRenderer") : null;
+                if (subRend != null) {
+                    subscribers = readRuns(subRend.opt("subscriberCountText"));
+                    if (subscribers.isEmpty()) subscribers = readRuns(subRend.opt("longSubscriberCountText"));
+                }
+            }
+
+            JSONObject contents = data != null ? data.optJSONObject("contents") : null;
+            JSONObject singleCol = contents != null ? contents.optJSONObject("singleColumnBrowseResultsRenderer") : null;
+            JSONArray tabs = singleCol != null ? singleCol.optJSONArray("tabs") : null;
+            JSONObject tab0 = tabs != null && tabs.length() > 0 ? tabs.optJSONObject(0) : null;
+            JSONObject tabRend = tab0 != null ? tab0.optJSONObject("tabRenderer") : null;
+            JSONObject tabContent = tabRend != null ? tabRend.optJSONObject("content") : null;
+            JSONObject secList = tabContent != null ? tabContent.optJSONObject("sectionListRenderer") : null;
+            JSONArray sections = secList != null ? secList.optJSONArray("contents") : null;
+
+            Set<String> seenSongs = new HashSet<>();
+            Set<String> seenCollections = new HashSet<>();
+            if (sections != null) {
+                for (int i = 0; i < sections.length(); i++) {
+                    JSONObject sec = sections.optJSONObject(i);
+                    if (sec == null) continue;
+                    JSONObject musicShelf = sec.optJSONObject("musicShelfRenderer");
+                    if (musicShelf != null && topSongs.length() == 0) {
+                        extractYtTracksRecursive(musicShelf, "ytartist_" + artistId, "", 20, seenSongs, topSongs);
+                        continue;
+                    }
+                    JSONObject carousel = sec.optJSONObject("musicCarouselShelfRenderer");
+                    if (carousel == null) continue;
+                    JSONObject cHeader = carousel.optJSONObject("header");
+                    JSONObject basic = cHeader != null ? cHeader.optJSONObject("musicCarouselShelfBasicHeaderRenderer") : null;
+                    String shelfTitle = basic != null ? readRuns(basic.opt("title")).toLowerCase(Locale.ROOT) : "";
+                    JSONArray items = carousel.optJSONArray("contents");
+                    if (items == null) continue;
+                    for (int j = 0; j < items.length(); j++) {
+                        JSONObject entry = items.optJSONObject(j);
+                        JSONObject twoRow = entry != null ? entry.optJSONObject("musicTwoRowItemRenderer") : null;
+                        if (twoRow == null) continue;
+                        if (shelfTitle.contains("álbum") || shelfTitle.contains("album")) {
+                            JSONObject parsed = parseArtistShelfItem(twoRow, "album");
+                            if (parsed != null && seenCollections.add(parsed.optString("id"))) albums.put(parsed);
+                        } else if (shelfTitle.contains("single") || shelfTitle.contains("sencillo") || shelfTitle.contains("ep")) {
+                            JSONObject parsed = parseArtistShelfItem(twoRow, "single");
+                            if (parsed != null && seenCollections.add(parsed.optString("id"))) singles.put(parsed);
+                        } else if (shelfTitle.contains("también te guste") || shelfTitle.contains("might also like") || shelfTitle.contains("similar") || shelfTitle.contains("fans also like")) {
+                            JSONObject parsed = parseArtistShelfItem(twoRow, "artist");
+                            if (parsed != null && parsed.optString("id").startsWith("UC") && seenCollections.add(parsed.optString("id"))) relatedArtists.put(parsed);
+                        } else if (shelfTitle.contains("lista") || shelfTitle.contains("playlist") || shelfTitle.contains("destacado") || shelfTitle.contains("featured")) {
+                            JSONObject parsed = parseArtistShelfItem(twoRow, "playlist");
+                            if (parsed != null && !parsed.optString("id").startsWith("UC") && seenCollections.add(parsed.optString("id"))) playlists.put(parsed);
+                        } else if (shelfTitle.contains("vídeo") || shelfTitle.contains("video") || shelfTitle.contains("directo") || shelfTitle.contains("live")) {
+                            extractYtTracksRecursive(twoRow, "ytartistv_" + artistId, "", 20, seenSongs, videos);
+                        }
+                    }
+                }
+            }
+
+            JSONObject artistObj = new JSONObject();
+            artistObj.put("id", artistId);
+            artistObj.put("name", name);
+            artistObj.put("subtitle", subscribers.isEmpty() ? "Artista de YouTube Music" : subscribers);
+            if (!subscribers.isEmpty()) artistObj.put("subscribers", subscribers);
+            if (!description.isEmpty()) artistObj.put("description", description);
+            artistObj.put("cover", cover);
+            artistObj.put("banner", banner.isEmpty() ? cover : banner);
+            artistObj.put("verified", true);
+
+            result.put("artist", artistObj);
+            result.put("topSongs", topSongs);
+            result.put("albums", albums);
+            result.put("singles", singles);
+            result.put("playlists", playlists);
+            result.put("videos", videos);
+            result.put("relatedArtists", relatedArtists);
+        } catch (Exception ignored) {
+            try {
+                if (!result.has("artist")) result.put("artist", JSONObject.NULL);
+                result.put("topSongs", topSongs);
+                result.put("albums", albums);
+                result.put("singles", singles);
+                result.put("playlists", playlists);
+                result.put("videos", videos);
+                result.put("relatedArtists", relatedArtists);
+            } catch (Exception ignored2) {}
+        }
+        return result;
     }
 
     private static JSONArray fetchSongRadio(

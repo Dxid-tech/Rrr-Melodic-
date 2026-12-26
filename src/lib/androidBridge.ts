@@ -1,8 +1,8 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
-import type { Track } from '../types';
+import type { Track } from '../types.ts';
 
 export const DEFAULT_APK_API_ORIGIN =
-  'https://ais-pre-ylnzeeqm6eayt2v5277cpi-1041445951080.europe-west2.run.app';
+  'https://ais-pre-nhs2noimlsksotfsobhztf-585583281521.europe-west2.run.app';
 
 const API_ORIGIN_KEY = 'melodic_api_origin';
 let bridgeInitialized = false;
@@ -237,6 +237,18 @@ interface MelodicAudioNativePlugin {
     fileName?: string;
   }): Promise<{ shared?: boolean; withImage?: boolean; error?: string }>;
   stopPlayback(): Promise<void>;
+  getAppProtectionStatus?(): Promise<{
+    protected?: boolean;
+    obfuscated?: boolean;
+    signatureValid?: boolean;
+    packageValid?: boolean;
+    debuggable?: boolean;
+    debuggerDetected?: boolean;
+    hookDetected?: boolean;
+    tampered?: boolean;
+    certSha256Prefix?: string;
+    mode?: string;
+  }>;
   addListener(
     eventName: 'mediaAction',
     listenerFunc: (event: NativeMediaActionEvent) => void
@@ -430,15 +442,8 @@ export function resolveBackendUrl(path: string): string {
 
 export function hasConfiguredRemoteApiOrigin(): boolean {
   if (hasCustomAndroidApiOrigin()) return true;
-  try {
-    const envOrigin =
-      typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_ORIGIN
-        ? normalizeOriginUrl(String(import.meta.env.VITE_API_ORIGIN))
-        : '';
-    return Boolean(envOrigin && envOrigin !== DEFAULT_APK_API_ORIGIN);
-  } catch {
-    return false;
-  }
+  const origin = getAndroidApiOrigin();
+  return Boolean(origin);
 }
 
 export async function resolveProxyAudioUrl(rawAudioUrl: string): Promise<string> {
@@ -1167,6 +1172,34 @@ export async function shareNativeMediaWithCard(options: {
     };
   } catch (err) {
     return { shared: false, error: err instanceof Error ? err.message : 'Share failed' };
+  }
+}
+
+export async function getNativeProtectionStatus(): Promise<{
+  protected: boolean;
+  obfuscated: boolean;
+  signatureValid?: boolean;
+  tampered?: boolean;
+  hookDetected?: boolean;
+  debuggerDetected?: boolean;
+  mode: string;
+}> {
+  if (!isAndroidApkRuntime()) {
+    return { protected: false, obfuscated: false, mode: 'web-runtime' };
+  }
+  try {
+    const res = await MelodicAudio.getAppProtectionStatus?.();
+    return {
+      protected: Boolean(res?.protected),
+      obfuscated: Boolean(res?.obfuscated),
+      signatureValid: res?.signatureValid,
+      tampered: res?.tampered,
+      hookDetected: res?.hookDetected,
+      debuggerDetected: res?.debuggerDetected,
+      mode: String(res?.mode || 'Signature/Anti-Tamper'),
+    };
+  } catch {
+    return { protected: false, obfuscated: false, mode: 'check-unavailable' };
   }
 }
 

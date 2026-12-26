@@ -1,5 +1,5 @@
-import { COVER_ARTWORKS } from '../data/catalog';
-import type { Track } from '../types';
+import { COVER_ARTWORKS } from '../data/catalog.ts';
+import type { Track } from '../types.ts';
 
 export function extractYouTubeId(input: string): string | null {
   const s = String(input || '').trim();

@@ -53,7 +53,15 @@ export function getExpectedOrigin(): string {
 }
 
 export function isAllowedRequestOrigin(originHeader: string | undefined): boolean {
-  return Boolean(originHeader && originHeader === getExpectedOrigin());
+  if (!originHeader) return false;
+  if (
+    originHeader === 'https://localhost' ||
+    originHeader === 'capacitor://localhost' ||
+    originHeader === 'http://localhost'
+  ) {
+    return true;
+  }
+  return originHeader === getExpectedOrigin();
 }
 
 export function getSoundCloudCredentials(): { clientId: string; clientSecret: string } {

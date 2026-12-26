@@ -1,6 +1,6 @@
-import type { EqPresetId } from '../types';
-import { extractYouTubeId } from './importers';
-import { isPersistentLocalUri, resolveLocalAudioBlobUrl } from './storage';
+import type { EqPresetId } from '../types.ts';
+import { extractYouTubeId } from './importers.ts';
+import { isPersistentLocalUri, resolveLocalAudioBlobUrl } from './storage.ts';
 import {
   ensureLocalProxyOrigin,
   fetchAndroidLocalMeta,
@@ -17,13 +17,13 @@ import {
   reclaimNativeBackgroundPlayback,
   syncNativeBackgroundPlayback,
   syncNativeEqualizer,
-} from './androidBridge';
+} from './androidBridge.ts';
 import {
   resolveTrackAudioClient,
   safeApiFetchJson,
   supportsDirectBrowserCors,
-} from './directResolver';
-import { getAllowPreviewsPref } from './soundcloudClient';
+} from './directResolver.ts';
+import { getAllowPreviewsPref } from './soundcloudClient.ts';
 
 function safeGetStorage(key: string): string | null {
   try {

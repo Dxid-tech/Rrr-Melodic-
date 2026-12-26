@@ -1,6 +1,6 @@
-import { extractYouTubeId } from './importers';
-import { isPersistentLocalUri } from './storage';
-import type { Track } from '../types';
+import { extractYouTubeId } from './importers.ts';
+import { isPersistentLocalUri } from './storage.ts';
+import type { Track } from '../types.ts';
 
 export function isUnavailableYouTubeError(code: number): boolean {
   return code === 100 || code === 101 || code === 150;

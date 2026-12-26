@@ -3772,6 +3772,386 @@ async function startServer() {
     res.json(await searchYtMusicCollectionsServerPaged(q, kind, continuation));
   });
 
+  // Namida-style YouTube Music Artist Focus endpoint (header, top songs, albums, singles, playlists, videos, related artists)
+  const ytArtistCache = new Map<string, { at: number; data: Record<string, unknown> }>();
+  const YT_ARTIST_CACHE_TTL_MS = 10 * 60 * 1000;
+
+  const readRunsText = (node: unknown): string => {
+    const runs = (node as { runs?: Array<{ text?: string }> } | undefined)?.runs;
+    if (Array.isArray(runs)) {
+      return runs.map((r) => String(r?.text || '')).join('').trim();
+    }
+    const simple = (node as { simpleText?: string } | undefined)?.simpleText;
+    return typeof simple === 'string' ? simple.trim() : '';
+  };
+
+  const pickBestThumbUrl = (node: unknown, fallback = ''): string => {
+    const thumbs = (
+      node as {
+        thumbnail?: { thumbnails?: Array<{ url?: string; width?: number }> };
+        thumbnails?: Array<{ url?: string; width?: number }>;
+        musicThumbnailRenderer?: { thumbnail?: { thumbnails?: Array<{ url?: string; width?: number }> } };
+        croppedSquareThumbnailRenderer?: { thumbnail?: { thumbnails?: Array<{ url?: string; width?: number }> } };
+      } | null
+    );
+    const list =
+      thumbs?.musicThumbnailRenderer?.thumbnail?.thumbnails ||
+      thumbs?.croppedSquareThumbnailRenderer?.thumbnail?.thumbnails ||
+      thumbs?.thumbnail?.thumbnails ||
+      thumbs?.thumbnails ||
+      [];
+    if (!Array.isArray(list) || !list.length) return fallback;
+    const sorted = [...list].filter((t) => t?.url).sort((a, b) => (b.width || 0) - (a.width || 0));
+    return sorted[0]?.url ? upgradeServerCoverUrl(String(sorted[0].url)) : fallback;
+  };
+
+  const parseArtistTwoRowItem = (
+    renderer: Record<string, any>,
+    forcedKind?: 'album' | 'single' | 'playlist' | 'artist'
+  ): {
+    id: string;
+    kind: 'album' | 'single' | 'playlist' | 'artist';
+    title: string;
+    subtitle: string;
+    year?: string;
+    cover: string;
+  } | null => {
+    const nav = renderer?.navigationEndpoint || renderer?.title?.runs?.[0]?.navigationEndpoint || {};
+    const browseId = String(nav?.browseEndpoint?.browseId || '').trim();
+    if (!browseId) return null;
+    const title = readRunsText(renderer?.title);
+    if (!title) return null;
+    const subtitle = readRunsText(renderer?.subtitle);
+    const yearMatch = subtitle.match(/\b(19|20)\d{2}\b/);
+    const cover = pickBestThumbUrl(renderer?.thumbnailRenderer);
+    let kind: 'album' | 'single' | 'playlist' | 'artist' = forcedKind || 'playlist';
+    if (!forcedKind) {
+      if (browseId.startsWith('UC')) kind = 'artist';
+      else if (browseId.startsWith('MPRE')) kind = 'album';
+      else kind = 'playlist';
+    }
+    return {
+      id: browseId,
+      kind,
+      title,
+      subtitle,
+      ...(yearMatch ? { year: yearMatch[0] } : {}),
+      cover,
+    };
+  };
+
+  const parseArtistVideoTwoRowItem = (renderer: Record<string, any>): RemoteTrack | null => {
+    const videoId = String(
+      renderer?.navigationEndpoint?.watchEndpoint?.videoId ||
+        renderer?.title?.runs?.[0]?.navigationEndpoint?.watchEndpoint?.videoId ||
+        ''
+    ).trim();
+    if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) return null;
+    const title = readRunsText(renderer?.title);
+    if (!title) return null;
+    const subtitle = readRunsText(renderer?.subtitle);
+    const artistPart = subtitle.split('•')[0]?.trim() || 'YouTube Music';
+    const cover = pickBestThumbUrl(renderer?.thumbnailRenderer, `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`);
+    return {
+      id: `yt_${videoId}`,
+      title,
+      artist: artistPart,
+      album: subtitle.includes('•') ? subtitle.split('•').slice(1).join(' • ').trim() : 'Vídeo',
+      platform: 'youtube',
+      cover,
+      duration: 0,
+      youtubeId: videoId,
+      src: '',
+    };
+  };
+
+  const extractShelfTwoRowItems = (shelfNode: Record<string, any>): Array<Record<string, any>> => {
+    const items: Array<Record<string, any>> = [];
+    const list = shelfNode?.contents || shelfNode?.items || [];
+    if (!Array.isArray(list)) return items;
+    for (const entry of list) {
+      if (entry?.musicTwoRowItemRenderer) {
+        items.push(entry.musicTwoRowItemRenderer);
+      }
+    }
+    return items;
+  };
+
+  app.get('/api/yt-artist', async (req, res) => {
+    const rawId = String(req.query.id || '').trim().slice(0, 120);
+    const rawQuery = String(req.query.q || '').trim().slice(0, 140);
+    const validatedId = sanitizeYtChannelId(rawId);
+
+    if (!validatedId && !rawQuery) {
+      res.status(400).json({ error: 'Se requiere id de artista (UC...) o consulta q' });
+      return;
+    }
+
+    const cacheKey = validatedId ? `id:${validatedId}` : `q:${rawQuery.toLowerCase()}`;
+    const cached = ytArtistCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < YT_ARTIST_CACHE_TTL_MS) {
+      res.json(cached.data);
+      return;
+    }
+
+    try {
+      let artistId = validatedId;
+      if (!artistId && rawQuery) {
+        const searchData = await ytmPost('search', { query: rawQuery, params: YTM_ARTISTS_FILTER }, 7500);
+        const foundArtists = extractCollectionsFromYtJson(searchData, 'artist', 8);
+        const directArtist = foundArtists.find((item) => sanitizeYtChannelId(item.id));
+        artistId = directArtist ? sanitizeYtChannelId(directArtist.id) : null;
+      }
+
+      if (!artistId) {
+        res.status(404).json({
+          error: 'Artista no encontrado en YouTube Music',
+          artist: null,
+          topSongs: [],
+          albums: [],
+          singles: [],
+          playlists: [],
+          videos: [],
+          relatedArtists: [],
+        });
+        return;
+      }
+
+      const byIdCached = ytArtistCache.get(`id:${artistId}`);
+      if (byIdCached && Date.now() - byIdCached.at < YT_ARTIST_CACHE_TTL_MS) {
+        if (cacheKey !== `id:${artistId}`) {
+          ytArtistCache.set(cacheKey, byIdCached);
+        }
+        res.json(byIdCached.data);
+        return;
+      }
+
+      const data = (await ytmPost('browse', { browseId: artistId }, 9500)) as Record<string, any>;
+      const header =
+        data?.header?.musicImmersiveHeaderRenderer ||
+        data?.header?.musicVisualHeaderRenderer ||
+        data?.header?.musicDetailHeaderRenderer ||
+        {};
+
+      const artistName = readRunsText(header?.title) || rawQuery || 'Artista';
+      const subscribers =
+        readRunsText(header?.subscriptionButton?.subscribeButtonRenderer?.subscriberCountText) ||
+        readRunsText(header?.subscriptionButton?.subscribeButtonRenderer?.longSubscriberCountText) ||
+        '';
+      const monthlyListeners = readRunsText(header?.monthlyListenerCount) || '';
+      const description = readRunsText(header?.description) || '';
+      const banner = pickBestThumbUrl(header?.thumbnail);
+      const cover = pickBestThumbUrl(header?.foregroundThumbnail) || banner;
+      const shufflePlaylistId = String(
+        header?.playButton?.buttonRenderer?.navigationEndpoint?.watchEndpoint?.playlistId || ''
+      ).trim();
+      const radioWatch =
+        header?.startRadioButton?.buttonRenderer?.navigationEndpoint?.watchEndpoint || {};
+      const radioPlaylistId = String(radioWatch?.playlistId || '').trim();
+      const radioVideoId = String(radioWatch?.videoId || '').trim();
+
+      const sectionList: Array<Record<string, any>> =
+        data?.contents?.singleColumnBrowseResultsRenderer?.tabs?.[0]?.tabRenderer?.content
+          ?.sectionListRenderer?.contents || [];
+
+      let topSongs: RemoteTrack[] = [];
+      let topSongsPlaylistId = '';
+      const albums: Array<{ id: string; kind: 'album' | 'single' | 'playlist' | 'artist'; title: string; subtitle: string; year?: string; cover: string }> = [];
+      const singles: Array<{ id: string; kind: 'album' | 'single' | 'playlist' | 'artist'; title: string; subtitle: string; year?: string; cover: string }> = [];
+      const playlists: Array<{ id: string; kind: 'album' | 'single' | 'playlist' | 'artist'; title: string; subtitle: string; year?: string; cover: string }> = [];
+      const videos: RemoteTrack[] = [];
+      const relatedArtists: Array<{ id: string; kind: 'album' | 'single' | 'playlist' | 'artist'; title: string; subtitle: string; year?: string; cover: string }> = [];
+
+      let albumsMoreEndpoint: { browseId?: string; params?: string } | null = null;
+      let singlesMoreEndpoint: { browseId?: string; params?: string } | null = null;
+
+      for (const section of sectionList) {
+        if (section?.musicShelfRenderer) {
+          const shelf = section.musicShelfRenderer;
+          const extracted = extractTracksFromYtJson(shelf, `ytartist_${artistId}`, '', 20);
+          if (extracted.length > 0 && topSongs.length === 0) {
+            topSongs = extracted.map((t) => ({
+              ...t,
+              artist: t.artist && t.artist !== 'YouTube Music' ? t.artist : artistName,
+            }));
+          }
+          const bottomBrowse = String(
+            shelf?.bottomEndpoint?.browseEndpoint?.browseId || ''
+          ).trim();
+          if (bottomBrowse && !topSongsPlaylistId) {
+            topSongsPlaylistId = bottomBrowse;
+          }
+        } else if (section?.musicCarouselShelfRenderer) {
+          const carousel = section.musicCarouselShelfRenderer;
+          const shelfTitle = readRunsText(
+            carousel?.header?.musicCarouselShelfBasicHeaderRenderer?.title
+          ).toLowerCase();
+          const moreBtn =
+            carousel?.header?.musicCarouselShelfBasicHeaderRenderer?.moreContentButton?.buttonRenderer
+              ?.navigationEndpoint?.browseEndpoint;
+          const twoRows = extractShelfTwoRowItems(carousel);
+
+          if (/álbum|album/.test(shelfTitle) && !/vídeo|video/.test(shelfTitle)) {
+            if (moreBtn?.browseId && !albumsMoreEndpoint) {
+              albumsMoreEndpoint = {
+                browseId: String(moreBtn.browseId),
+                params: moreBtn.params ? String(moreBtn.params) : undefined,
+              };
+            }
+            for (const row of twoRows) {
+              const parsed = parseArtistTwoRowItem(row, 'album');
+              if (parsed) albums.push(parsed);
+            }
+          } else if (/single|sencillo|\bep\b/.test(shelfTitle)) {
+            if (moreBtn?.browseId && !singlesMoreEndpoint) {
+              singlesMoreEndpoint = {
+                browseId: String(moreBtn.browseId),
+                params: moreBtn.params ? String(moreBtn.params) : undefined,
+              };
+            }
+            for (const row of twoRows) {
+              const parsed = parseArtistTwoRowItem(row, 'single');
+              if (parsed) singles.push(parsed);
+            }
+          } else if (/también te guste|might also like|fans also like|similar|artistas/.test(shelfTitle)) {
+            for (const row of twoRows) {
+              const parsed = parseArtistTwoRowItem(row, 'artist');
+              if (parsed && parsed.id.startsWith('UC')) relatedArtists.push(parsed);
+            }
+          } else if (/vídeo|video|actuaciones|live|en directo/.test(shelfTitle)) {
+            for (const row of twoRows) {
+              const parsed = parseArtistVideoTwoRowItem(row);
+              if (parsed) videos.push(parsed);
+            }
+          } else if (/lista|playlist|destacado|featured|recopil/.test(shelfTitle)) {
+            for (const row of twoRows) {
+              const parsed = parseArtistTwoRowItem(row, 'playlist');
+              if (parsed && !parsed.id.startsWith('UC')) playlists.push(parsed);
+            }
+          } else {
+            // Fallback classify by browseId prefix
+            for (const row of twoRows) {
+              const parsed = parseArtistTwoRowItem(row);
+              if (!parsed) continue;
+              if (parsed.kind === 'artist') relatedArtists.push(parsed);
+              else if (parsed.kind === 'album') albums.push(parsed);
+              else playlists.push(parsed);
+            }
+          }
+        }
+      }
+
+      // Parallel enrichment: fetch full top songs list + full albums/singles discography (bounded timeouts)
+      const fetchDiscography = async (
+        endpoint: { browseId?: string; params?: string } | null,
+        forcedKind: 'album' | 'single'
+      ) => {
+        if (!endpoint?.browseId || !/^MPAD[\w-]+$/.test(endpoint.browseId)) return [];
+        try {
+          const disc = (await ytmPost(
+            'browse',
+            {
+              browseId: endpoint.browseId,
+              ...(endpoint.params ? { params: endpoint.params } : {}),
+            },
+            6500
+          )) as Record<string, any>;
+          const gridItems: Array<Record<string, any>> =
+            disc?.contents?.singleColumnBrowseResultsRenderer?.tabs?.[0]?.tabRenderer?.content
+              ?.sectionListRenderer?.contents?.[0]?.gridRenderer?.items || [];
+          const out: Array<{ id: string; kind: 'album' | 'single' | 'playlist' | 'artist'; title: string; subtitle: string; year?: string; cover: string }> = [];
+          for (const entry of gridItems) {
+            if (entry?.musicTwoRowItemRenderer) {
+              const parsed = parseArtistTwoRowItem(entry.musicTwoRowItemRenderer, forcedKind);
+              if (parsed) out.push(parsed);
+            }
+          }
+          return out.slice(0, 36);
+        } catch {
+          return [];
+        }
+      };
+
+      const [expandedTopSongs, expandedAlbums, expandedSingles] = await Promise.all([
+        topSongs.length <= 6 && topSongsPlaylistId
+          ? fetchYtMusicPlaylistServer(topSongsPlaylistId).then((r) => r.tracks).catch(() => [])
+          : Promise.resolve([]),
+        fetchDiscography(albumsMoreEndpoint, 'album'),
+        fetchDiscography(singlesMoreEndpoint, 'single'),
+      ]);
+
+      const mergeUniqueById = <T extends { id: string }>(primary: T[], extra: T[], limit: number): T[] => {
+        const seen = new Set<string>();
+        const out: T[] = [];
+        for (const item of [...primary, ...extra]) {
+          if (!item?.id || seen.has(item.id)) continue;
+          seen.add(item.id);
+          out.push(item);
+          if (out.length >= limit) break;
+        }
+        return out;
+      };
+
+      const mergedTopSongs =
+        expandedTopSongs.length > topSongs.length
+          ? mergeUniqueById(topSongs, expandedTopSongs, 25)
+          : topSongs.slice(0, 25);
+
+      const mergedAlbums = mergeUniqueById(albums, expandedAlbums, 36);
+      const mergedSingles = mergeUniqueById(singles, expandedSingles, 36);
+      const mergedPlaylists = mergeUniqueById(playlists, [], 30);
+      const mergedVideos = mergeUniqueById(videos, [], 24);
+      const mergedRelated = mergeUniqueById(relatedArtists, [], 20);
+
+      const payload = {
+        artist: {
+          id: artistId,
+          name: artistName,
+          subtitle: [subscribers, monthlyListeners].filter(Boolean).join(' • ') || 'Artista de YouTube Music',
+          subscribers: subscribers || undefined,
+          monthlyListeners: monthlyListeners || undefined,
+          description: description || undefined,
+          cover: cover || mergedTopSongs[0]?.cover || '',
+          banner: banner || cover || '',
+          shufflePlaylistId: shufflePlaylistId || undefined,
+          radioPlaylistId: radioPlaylistId || undefined,
+          radioVideoId: radioVideoId || undefined,
+          topSongsPlaylistId: topSongsPlaylistId || undefined,
+          verified: true,
+        },
+        topSongs: mergedTopSongs,
+        albums: mergedAlbums,
+        singles: mergedSingles,
+        playlists: mergedPlaylists,
+        videos: mergedVideos,
+        relatedArtists: mergedRelated,
+      };
+
+      // Bounded cache eviction
+      if (ytArtistCache.size >= 80) {
+        const oldestKey = ytArtistCache.keys().next().value;
+        if (oldestKey) ytArtistCache.delete(oldestKey);
+      }
+      const entry = { at: Date.now(), data: payload };
+      ytArtistCache.set(`id:${artistId}`, entry);
+      ytArtistCache.set(cacheKey, entry);
+
+      res.json(payload);
+    } catch (err) {
+      console.error('[yt-artist] Error:', err instanceof Error ? err.message : String(err));
+      res.status(502).json({
+        error: 'No se pudo cargar el perfil del artista desde YouTube Music',
+        artist: null,
+        topSongs: [],
+        albums: [],
+        singles: [],
+        playlists: [],
+        videos: [],
+        relatedArtists: [],
+      });
+    }
+  });
+
   // Search YouTube Channels (Namida-style channel explorer)
   app.get('/api/yt-channel/search', async (req, res) => {
     const q = String(req.query.q || '').trim().slice(0, 200);

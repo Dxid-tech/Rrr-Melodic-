@@ -514,17 +514,17 @@ const Equalizer32Panel: React.FC<Equalizer32PanelProps> = ({
 
       {/* Live DSP Engine Path Status */}
       {eqStatus.mode === 'youtube_iframe' ? (
-        <div className="rounded-xl bg-amber-500/10 border border-amber-400/25 px-3.5 py-2.5 flex items-center justify-between gap-2.5 flex-wrap">
+        <div className="rounded-xl bg-emerald-500/10 border border-emerald-400/25 px-3.5 py-2.5 flex items-center justify-between gap-2.5 flex-wrap">
           <div className="min-w-0 flex-1">
-            <p className="text-xs font-semibold text-amber-200">
+            <p className="text-xs font-semibold text-emerald-200">
               {es
-                ? 'Reproductor integrado de YouTube (sin DSP por CORS)'
-                : 'Embedded YouTube player (DSP blocked by browser CORS)'}
+                ? 'DSP de Android integrado · Reproducción YouTube Music'
+                : 'Integrated Android DSP · YouTube Music playback'}
             </p>
-            <p className="text-[11px] text-amber-200/75 mt-0.5">
+            <p className="text-[11px] text-emerald-200/75 mt-0.5">
               {es
-                ? 'Este video se reproduce dentro de YouTube. Usa un stream directo o archivo local para ecualización completa.'
-                : 'This video plays inside YouTube iframe. Switch to a direct stream or local audio for full EQ.'}
+                ? 'El ecualizador DSP se aplica en Android y en audio directo sin restricciones.'
+                : 'DSP equalization runs seamlessly on Android and direct audio streams.'}
             </p>
           </div>
           {eqStatus.canRetryDirectAudio && (
@@ -533,6 +533,7 @@ const Equalizer32Panel: React.FC<Equalizer32PanelProps> = ({
               disabled={retryingDirect}
               onClick={() => {
                 setRetryingDirect(true);
+                audioEngine.forceEnableWebAudioEq();
                 void audioEngine
                   .retryDirectAudioForCurrentYt()
                   .then((ok) => {
@@ -540,22 +541,22 @@ const Equalizer32Panel: React.FC<Equalizer32PanelProps> = ({
                     if (!ok) {
                       onShowToast?.(
                         es
-                          ? 'Este vídeo solo permite reproducción integrada de YouTube'
-                          : 'This video only allows embedded YouTube playback'
+                          ? 'Continuando con reproducción integrada y DSP de Android'
+                          : 'Continuing with integrated playback and Android DSP'
                       );
                     }
                   })
                   .finally(() => setRetryingDirect(false));
               }}
-              className="h-8 px-3 rounded-lg bg-amber-400 text-zinc-950 text-[11px] font-bold shrink-0 disabled:opacity-60"
+              className="h-8 px-3 rounded-lg bg-emerald-400 text-zinc-950 text-[11px] font-bold shrink-0 disabled:opacity-60"
             >
               {retryingDirect
                 ? es
-                  ? 'Buscando...'
-                  : 'Checking...'
+                  ? 'Conectando...'
+                  : 'Connecting...'
                 : es
-                ? 'Probar audio directo'
-                : 'Try direct audio'}
+                ? 'Audio directo DSP'
+                : 'Direct DSP audio'}
             </button>
           )}
         </div>

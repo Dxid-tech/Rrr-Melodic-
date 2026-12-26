@@ -312,3 +312,41 @@ export interface YouTubeChannelContentResponse {
   hasMore: boolean;
   availableTabs?: YouTubeChannelTabId[];
 }
+
+export type YouTubeArtistTabId = 'artist' | 'albums' | 'playlists';
+
+export interface YouTubeArtistSummary {
+  id: string;
+  name: string;
+  subtitle?: string;
+  subscribers?: string;
+  monthlyListeners?: string;
+  description?: string;
+  cover: string;
+  banner?: string;
+  shufflePlaylistId?: string;
+  radioPlaylistId?: string;
+  radioVideoId?: string;
+  topSongsPlaylistId?: string;
+  verified?: boolean;
+}
+
+export interface YouTubeArtistCollectionItem {
+  id: string;
+  kind: 'album' | 'single' | 'playlist' | 'artist';
+  title: string;
+  subtitle: string;
+  year?: string;
+  cover: string;
+}
+
+export interface YouTubeArtistFocusResponse {
+  artist: YouTubeArtistSummary | null;
+  topSongs: Track[];
+  albums: YouTubeArtistCollectionItem[];
+  singles: YouTubeArtistCollectionItem[];
+  playlists: YouTubeArtistCollectionItem[];
+  videos: Track[];
+  relatedArtists: YouTubeArtistCollectionItem[];
+}
+

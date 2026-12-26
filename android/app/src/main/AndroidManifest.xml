@@ -61,7 +61,8 @@
     </queries>
 
     <application
-        android:allowBackup="true"
+        android:name=".MelodicApplication"
+        android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="${melodicAppLabel}"
         android:requestLegacyExternalStorage="true"

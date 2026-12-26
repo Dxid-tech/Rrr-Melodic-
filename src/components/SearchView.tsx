@@ -52,6 +52,7 @@ interface SearchViewProps {
   youtubeChannelsHasMore?: boolean;
   onLoadMoreYouTubeChannels?: () => void;
   onOpenYouTubeChannel?: (channel: YouTubeChannelSummary | string) => void;
+  onOpenArtistFocus?: (artist: { id?: string; title: string; subtitle?: string; cover?: string }) => void;
 }
 
 export const SearchView: React.FC<SearchViewProps> = ({
@@ -95,6 +96,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
   youtubeChannelsHasMore = false,
   onLoadMoreYouTubeChannels,
   onOpenYouTubeChannel,
+  onOpenArtistFocus,
 }) => {
   const es = resolveLanguage(lang) === 'es';
   const [inputQuery, setInputQuery] = useState(query);
@@ -110,7 +112,11 @@ export const SearchView: React.FC<SearchViewProps> = ({
     target: CollectionDetailTarget;
   } | null>(null);
   const loadSentinelRef = useRef<HTMLDivElement | null>(null);
-  const swipeUpStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
+  const swipeUpStartRef = useRef<{ x: number; y: number; time: number; ignored: boolean } | null>(null);
+  const chipOrder: SearchChip[] = useMemo(
+    () => ['all', 'channels', 'artists', 'albums', 'tracks', 'playlists'],
+    []
+  );
 
   useEffect(() => {
     setInputQuery(query);
@@ -477,10 +483,16 @@ export const SearchView: React.FC<SearchViewProps> = ({
       className="space-y-4 pb-8 min-h-[75vh] flex flex-col"
       onTouchStart={(e) => {
         if (e.touches.length !== 1) return;
+        const target = e.target as HTMLElement | null;
+        const ignored = Boolean(
+          target?.closest('[data-horizontal-scroll="true"]') ||
+            target?.closest('input, textarea, select')
+        );
         swipeUpStartRef.current = {
           x: e.touches[0].clientX,
           y: e.touches[0].clientY,
           time: Date.now(),
+          ignored,
         };
       }}
       onTouchEnd={(e) => {
@@ -490,8 +502,18 @@ export const SearchView: React.FC<SearchViewProps> = ({
         const t = e.changedTouches[0];
         const dy = t.clientY - st.y;
         const dx = t.clientX - st.x;
-        if (dy < -48 && Math.abs(dy) > Math.abs(dx) && Date.now() - st.time < 900) {
+        const elapsed = Date.now() - st.time;
+        if (dy < -48 && Math.abs(dy) > Math.abs(dx) && elapsed < 900) {
           setVisibleLimit((c) => c + 60);
+          return;
+        }
+        if (!st.ignored && elapsed < 750 && Math.abs(dx) > 56 && Math.abs(dx) > Math.abs(dy) * 1.45) {
+          const idx = Math.max(0, chipOrder.indexOf(activeChip));
+          if (dx < 0 && idx < chipOrder.length - 1) {
+            onChipChange(chipOrder[idx + 1]);
+          } else if (dx > 0 && idx > 0) {
+            onChipChange(chipOrder[idx - 1]);
+          }
         }
       }}
     >
@@ -561,6 +583,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
 
         {/* All section headers in clean capsule form */}
         <div
+          data-horizontal-scroll="true"
           className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5"
           style={{ touchAction: 'pan-x pan-y', WebkitOverflowScrolling: 'touch' }}
         >
@@ -828,6 +851,81 @@ export const SearchView: React.FC<SearchViewProps> = ({
           </div>
         ) : (
           <div className="space-y-3">
+            {query.trim().length >= 2 && remoteArtists[0] && (
+              <div
+                role="button"
+                tabIndex={0}
+                onClick={() => {
+                  commitIfSearching();
+                  if (onOpenArtistFocus) {
+                    onOpenArtistFocus({
+                      id: remoteArtists[0].id,
+                      title: remoteArtists[0].title,
+                      subtitle: remoteArtists[0].subtitle,
+                      cover: remoteArtists[0].cover,
+                    });
+                  } else {
+                    onOpenRemoteCollection(remoteArtists[0]);
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    commitIfSearching();
+                    if (onOpenArtistFocus) {
+                      onOpenArtistFocus({
+                        id: remoteArtists[0].id,
+                        title: remoteArtists[0].title,
+                        subtitle: remoteArtists[0].subtitle,
+                        cover: remoteArtists[0].cover,
+                      });
+                    } else {
+                      onOpenRemoteCollection(remoteArtists[0]);
+                    }
+                  }
+                }}
+                className="relative overflow-hidden rounded-3xl border border-white/[0.10] bg-[#0e0e10] p-4 flex items-center gap-4 cursor-pointer group shadow-xl transition-colors hover:border-white/25"
+              >
+                {remoteArtists[0].cover && (
+                  <img
+                    src={remoteArtists[0].cover}
+                    alt=""
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-20 blur-xl scale-110"
+                  />
+                )}
+                <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-black/75 via-black/55 to-black/35" />
+                <div className="relative z-10 h-16 w-16 sm:h-20 sm:w-20 rounded-full overflow-hidden border border-white/20 shadow-lg shrink-0">
+                  <CoverArt
+                    src={remoteArtists[0].cover}
+                    alt={remoteArtists[0].title}
+                    className="h-full w-full"
+                    rounded="rounded-full"
+                  />
+                </div>
+                <div className="relative z-10 min-w-0 flex-1 space-y-1">
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-zinc-300">
+                    {es ? 'Artista destacado · YouTube Music' : 'Featured artist · YouTube Music'}
+                  </p>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <h3 className="text-lg sm:text-xl font-bold text-white truncate">
+                      {remoteArtists[0].title}
+                    </h3>
+                    <BadgeCheck className="h-4 w-4 shrink-0" style={{ color: accentColor }} />
+                  </div>
+                  <p className="text-xs text-zinc-300 truncate">
+                    {remoteArtists[0].subtitle || (es ? 'Artista · Álbumes · Playlists' : 'Artist · Albums · Playlists')}
+                  </p>
+                </div>
+                <span
+                  className="relative z-10 h-9 px-3.5 rounded-full text-xs font-bold text-black inline-flex items-center gap-1.5 shrink-0 shadow-md transition-transform group-hover:scale-105"
+                  style={{ backgroundColor: accentColor }}
+                >
+                  <Play className="h-3.5 w-3.5 fill-current" />
+                  <span className="hidden sm:inline">{es ? 'Explorar' : 'Open'}</span>
+                </span>
+              </div>
+            )}
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3 sm:gap-4">
               {groupedArtists.slice(0, visibleLimit).map((art) => (
                 <div
@@ -990,6 +1088,83 @@ export const SearchView: React.FC<SearchViewProps> = ({
           {/* Buscados recientemente (shown when search input is empty) */}
           {activeChip === 'all' && renderRecentSearches()}
 
+          {/* Namida-style Hero Artist Focus Card when searching for an artist */}
+          {activeChip === 'all' && query.trim().length >= 2 && remoteArtists[0] && (
+            <div
+              role="button"
+              tabIndex={0}
+              onClick={() => {
+                commitIfSearching();
+                if (onOpenArtistFocus) {
+                  onOpenArtistFocus({
+                    id: remoteArtists[0].id,
+                    title: remoteArtists[0].title,
+                    subtitle: remoteArtists[0].subtitle,
+                    cover: remoteArtists[0].cover,
+                  });
+                } else {
+                  onOpenRemoteCollection(remoteArtists[0]);
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  commitIfSearching();
+                  if (onOpenArtistFocus) {
+                    onOpenArtistFocus({
+                      id: remoteArtists[0].id,
+                      title: remoteArtists[0].title,
+                      subtitle: remoteArtists[0].subtitle,
+                      cover: remoteArtists[0].cover,
+                    });
+                  } else {
+                    onOpenRemoteCollection(remoteArtists[0]);
+                  }
+                }
+              }}
+              className="relative overflow-hidden rounded-3xl border border-white/[0.10] bg-[#0e0e10] p-4 flex items-center gap-4 cursor-pointer group shadow-xl transition-colors hover:border-white/25"
+            >
+              {remoteArtists[0].cover && (
+                <img
+                  src={remoteArtists[0].cover}
+                  alt=""
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-20 blur-xl scale-110"
+                />
+              )}
+              <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-black/75 via-black/55 to-black/35" />
+              <div className="relative z-10 h-16 w-16 sm:h-20 sm:w-20 rounded-full overflow-hidden border border-white/20 shadow-lg shrink-0">
+                <CoverArt
+                  src={remoteArtists[0].cover}
+                  alt={remoteArtists[0].title}
+                  className="h-full w-full"
+                  rounded="rounded-full"
+                />
+              </div>
+              <div className="relative z-10 min-w-0 flex-1 space-y-1">
+                <p className="text-[10px] font-semibold uppercase tracking-wider text-zinc-300">
+                  {es ? 'YouTube Music · Enfoque artista' : 'YouTube Music · Artist focus'}
+                </p>
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <h3 className="text-lg sm:text-xl font-bold text-white truncate">
+                    {remoteArtists[0].title}
+                  </h3>
+                  <BadgeCheck className="h-4 w-4 shrink-0" style={{ color: accentColor }} />
+                </div>
+                <p className="text-xs text-zinc-300 truncate">
+                  {remoteArtists[0].subtitle || (es ? 'Artista · Álbumes · Playlists' : 'Artist · Albums · Playlists')}
+                </p>
+              </div>
+              <span
+                className="relative z-10 h-9 px-3.5 rounded-full text-xs font-bold text-black inline-flex items-center gap-1.5 shrink-0 shadow-md transition-transform group-hover:scale-105"
+                style={{ backgroundColor: accentColor }}
+              >
+                <Play className="h-3.5 w-3.5 fill-current" />
+                <span className="hidden sm:inline">{es ? 'Explorar' : 'Open'}</span>
+              </span>
+            </div>
+          )}
+
           {/* Artistas shelf in All view */}
           {activeChip === 'all' && (remoteArtists.length > 0 || groupedArtists.length > 0) && (
             <div className="space-y-2">
@@ -1007,6 +1182,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
                 </button>
               </div>
               <div
+                data-horizontal-scroll="true"
                 className="flex items-start gap-3 overflow-x-auto no-scrollbar pb-1 px-0.5"
                 style={{ touchAction: 'pan-x pan-y', WebkitOverflowScrolling: 'touch' }}
               >
@@ -1079,6 +1255,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
                 </button>
               </div>
               <div
+                data-horizontal-scroll="true"
                 className="flex items-start gap-3 overflow-x-auto no-scrollbar pb-1 px-0.5"
                 style={{ touchAction: 'pan-x pan-y', WebkitOverflowScrolling: 'touch' }}
               >
@@ -1146,6 +1323,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
                 </button>
               </div>
               <div
+                data-horizontal-scroll="true"
                 className="flex items-start gap-3 overflow-x-auto no-scrollbar pb-1 px-0.5"
                 style={{ touchAction: 'pan-x pan-y', WebkitOverflowScrolling: 'touch' }}
               >

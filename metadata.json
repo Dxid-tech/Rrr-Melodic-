@@ -1,6 +1,6 @@
 {
   "name": "Rrr Melodic ",
-  "description": "🎵🎶🎹🎼",
+  "description": "Android multi-source music player with 32-band DSP equalizer, live visualizer, folder library, and offline vault.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

@@ -32,7 +32,9 @@ import { LikeStarsIcon } from './components/LikeStarsIcon';
 import { ShareTrackModal } from './components/ShareTrackModal';
 import { SlidingArtistText } from './components/SlidingArtistText';
 import { YouTubeChannelModal } from './components/YouTubeChannelModal';
+import { ArtistFocusView, type ArtistFocusSeed } from './components/ArtistFocusView';
 import { PWAInstallBanner } from './components/PWAInstallButton';
+import { WebAccessBlockedGate } from './components/WebAccessBlockedGate';
 import { isYouTubeChannelId, parseYouTubeChannelQuery } from './lib/youtubeChannels';
 import { syncStreamingPlugin } from './lib/streamingPlugins';
 import {
@@ -347,6 +349,8 @@ function normalizeAudioMatchText(s?: string): string {
 }
 
 export default function App() {
+  const isApk = isAndroidApkRuntime();
+
   const [lang, setLang] = useState<Language>(() => (readStorage('melodic_lang') as Language) || 'es');
   const [activeTab, setActiveTab] = useState<NavTab>('home');
 
@@ -371,6 +375,7 @@ export default function App() {
   const [currentAudioSpecs, setCurrentAudioSpecs] = useState<AudioStreamSpecs>({});
   const [shareModalTrack, setShareModalTrack] = useState<Track | null>(null);
   const [openYtChannel, setOpenYtChannel] = useState<YouTubeChannelSummary | null>(null);
+  const [openArtistFocus, setOpenArtistFocus] = useState<ArtistFocusSeed | null>(null);
   const [ytChannelResults, setYtChannelResults] = useState<YouTubeChannelSummary[]>([]);
   const [ytChannelCont, setYtChannelCont] = useState<string | null>(null);
   const [ytChannelHasMore, setYtChannelHasMore] = useState(false);
@@ -3873,7 +3878,16 @@ export default function App() {
   const handleOpenRemoteCollection = useCallback(
     async (item: RemoteCollection) => {
       const es = resolveLanguage(lang) === 'es';
-      if (item.kind === 'channel' || (item.kind === 'artist' && isYouTubeChannelId(item.id) && !item.id.startsWith('local_'))) {
+      if (item.kind === 'artist' && isYouTubeChannelId(item.id) && !item.id.startsWith('local_')) {
+        setOpenArtistFocus({
+          id: item.id,
+          title: item.title || 'Artista',
+          subtitle: item.subtitle,
+          cover: item.cover || '',
+        });
+        return;
+      }
+      if (item.kind === 'channel') {
         setOpenYtChannel({
           id: item.id,
           title: item.title || 'YouTube',
@@ -7620,6 +7634,10 @@ export default function App() {
 
   const forcePhone = displaySettings.disableTabletLayout;
 
+  if (!isApk) {
+    return <WebAccessBlockedGate />;
+  }
+
   return (
     <div
       className={`melodic-app-shell h-full w-full max-w-full overflow-hidden flex ${
@@ -8255,6 +8273,7 @@ export default function App() {
               youtubeChannelsHasMore={ytChannelHasMore}
               onLoadMoreYouTubeChannels={() => void handleLoadMoreYtChannels()}
               onOpenYouTubeChannel={handleOpenYouTubeChannel}
+              onOpenArtistFocus={(art) => setOpenArtistFocus(art)}
               onAddTrackToPlaylist={(plId, tr) => {
                 setPlaylists((prev) => {
                   const next = prev.map((p) => {
@@ -10128,6 +10147,34 @@ export default function App() {
         }}
         onToast={showToast}
         onClose={() => setOpenYtChannel(null)}
+      />
+
+      {/* Namida-style Swipeable Artist Focus View (YouTube Music: Artista / Álbumes / Playlists) */}
+      <ArtistFocusView
+        artist={openArtistFocus}
+        lang={lang}
+        accentColor={accentColor}
+        currentTrackId={currentTrack?.id}
+        subscribedIds={subscribedIds}
+        onToggleSubscribe={(item) => toggleSubscription(item)}
+        onPlayQueue={(tracks, index) => {
+          startPlaybackQueue(tracks, index);
+        }}
+        onOpenContext={(t) => {
+          setContextTrack(t);
+          setActiveSheet('trackContext');
+        }}
+        onStartRadio={(t) => void startTrackRadio(t)}
+        onSaveAsPlaylist={(name, desc, tracks) => {
+          createPlaylist(name, desc, tracks);
+          showToast(
+            resolveLanguage(lang) === 'es'
+              ? `Playlist guardada (${tracks.length} pistas)`
+              : `Playlist saved (${tracks.length} tracks)`
+          );
+        }}
+        onToast={showToast}
+        onClose={() => setOpenArtistFocus(null)}
       />
 
       {/* PWA Install Banner */}

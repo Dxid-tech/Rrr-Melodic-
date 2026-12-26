@@ -1,4 +1,5 @@
-import type { Track } from '../types';
+import type { Track } from '../types.ts';
+import { resolveBackendUrl } from './androidBridge.ts';
 
 const BACKEND_COOLDOWN_MS = 20_000;
 let backendDownUntil = 0;
@@ -100,7 +101,11 @@ export async function safeApiFetchJson<T>(
 
   try {
     const { timeoutMs: _ignored, signal: _extSig, ...restInit } = init || {};
-    const res = await fetch(pathWithQuery, {
+    const effectiveUrl =
+      typeof pathWithQuery === 'string' && pathWithQuery.startsWith('/api/')
+        ? resolveBackendUrl(pathWithQuery)
+        : pathWithQuery;
+    const res = await fetch(effectiveUrl, {
       ...restInit,
       signal: controller?.signal,
     });
