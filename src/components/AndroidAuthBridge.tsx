@@ -6,8 +6,60 @@ import {
   signInWithRedirect,
   type UserCredential,
 } from 'firebase/auth';
+import firebaseConfig from '../../firebase-applet-config.json';
 import { getFirebaseAuthSafe } from '../lib/firebase';
 import { GOOGLE_DRIVE_SCOPE, GOOGLE_GMAIL_SCOPE, GOOGLE_YOUTUBE_SCOPE } from '../lib/googleAuth';
+
+interface GisTokenResp {
+  access_token?: string;
+  scope?: string;
+  error?: string;
+  error_description?: string;
+}
+
+interface GisGlobal {
+  accounts?: {
+    oauth2?: {
+      initTokenClient: (config: {
+        client_id: string;
+        scope: string;
+        prompt?: string;
+        callback: (resp: GisTokenResp) => void;
+        error_callback?: (err: { type?: string; message?: string }) => void;
+      }) => { requestAccessToken: (opts?: { prompt?: string }) => void };
+    };
+  };
+}
+
+function getGisScopes(mode: 'basic' | 'youtube' | 'gmail' | 'drive'): string {
+  const base = ['openid', 'email', 'profile'];
+  if (mode === 'youtube') base.push(GOOGLE_YOUTUBE_SCOPE);
+  else if (mode === 'gmail') base.push(GOOGLE_GMAIL_SCOPE);
+  else if (mode === 'drive') base.push(GOOGLE_DRIVE_SCOPE);
+  return base.join(' ');
+}
+
+function loadGisScript(): Promise<void> {
+  if (typeof window === 'undefined') return Promise.reject(new Error('No window'));
+  if ((window as unknown as { google?: GisGlobal }).google?.accounts?.oauth2) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve, reject) => {
+    const existing = document.querySelector('script[src="https://accounts.google.com/gsi/client"]');
+    if (existing) {
+      existing.addEventListener('load', () => resolve(), { once: true });
+      existing.addEventListener('error', () => reject(new Error('GIS load error')), { once: true });
+      return;
+    }
+    const script = document.createElement('script');
+    script.src = 'https://accounts.google.com/gsi/client';
+    script.async = true;
+    script.defer = true;
+    script.onload = () => resolve();
+    script.onerror = () => reject(new Error('No se pudo cargar Google Identity Services'));
+    document.head.appendChild(script);
+  });
+}
 
 function buildProvider(scopeMode: 'basic' | 'youtube' | 'gmail' | 'drive'): GoogleAuthProvider {
   const p = new GoogleAuthProvider();
@@ -36,6 +88,45 @@ export const AndroidAuthBridge: React.FC = () => {
   const [done, setDone] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const completeWithPayload = useCallback(
+    async (payload: {
+      accessToken: string;
+      idToken?: string;
+      email?: string;
+      name?: string;
+      photoUrl?: string;
+      hasYouTubeScope: boolean;
+    }) => {
+      const bridgeRes = await fetch('/google-auth-complete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          nonce,
+          ok: true,
+          accessToken: payload.accessToken,
+          idToken: payload.idToken || '',
+          email: payload.email || '',
+          name: payload.name || '',
+          photoUrl: payload.photoUrl || '',
+          hasYouTubeScope: payload.hasYouTubeScope,
+        }),
+      });
+      if (!bridgeRes.ok) {
+        throw new Error(
+          es
+            ? 'No se pudo entregar la sesión a la app Melodic. Vuelve a intentarlo.'
+            : 'Could not hand off sign-in to the Melodic app. Please try again.'
+        );
+      }
+      setDone(true);
+      setBusy(false);
+      window.setTimeout(() => {
+        window.location.href = 'app.melodic.player://oauth-done';
+      }, 150);
+    },
+    [es, nonce]
+  );
+
   const finishWithResult = useCallback(
     async (result: UserCredential, hasYouTubeScope: boolean) => {
       const credential = GoogleAuthProvider.credentialFromResult(result);
@@ -44,25 +135,16 @@ export const AndroidAuthBridge: React.FC = () => {
       if (!accessToken) {
         throw new Error(es ? 'Google no devolvió el token de acceso.' : 'Missing Google access token.');
       }
-      await fetch('/google-auth-complete', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          nonce,
-          ok: true,
-          accessToken,
-          idToken,
-          email: result.user.email || '',
-          name: result.user.displayName || '',
-          photoUrl: result.user.photoURL || '',
-          hasYouTubeScope,
-        }),
+      await completeWithPayload({
+        accessToken,
+        idToken,
+        email: result.user.email || '',
+        name: result.user.displayName || '',
+        photoUrl: result.user.photoURL || '',
+        hasYouTubeScope,
       });
-      setDone(true);
-      setBusy(false);
-      window.location.href = 'app.melodic.player://oauth-done';
     },
-    [es, nonce]
+    [completeWithPayload, es]
   );
 
   useEffect(() => {
@@ -86,7 +168,16 @@ export const AndroidAuthBridge: React.FC = () => {
       .catch((err: unknown) => {
         if (!active) return;
         setBusy(false);
-        setError(err instanceof Error ? err.message : null);
+        const code = (err as { code?: string })?.code || '';
+        const msg = err instanceof Error ? err.message : '';
+        if (
+          code === 'auth/no-auth-event' ||
+          code === 'auth/popup-closed-by-user' ||
+          /missing initial state|sessionstorage/i.test(msg)
+        ) {
+          return;
+        }
+        setError(msg || null);
       });
     return () => {
       active = false;
@@ -97,6 +188,73 @@ export const AndroidAuthBridge: React.FC = () => {
     setError(null);
     setBusy(true);
     try {
+      // On authorized http://localhost:5000, prefer direct Google Identity Services OAuth
+      // to avoid Android Chrome stalling on firebaseapp.com/__/auth/handler popups.
+      const clientId = String((firebaseConfig as { oAuthClientId?: string }).oAuthClientId || '').trim();
+      const canUseGis = window.location.hostname === 'localhost' && window.location.port === '5000' && Boolean(clientId);
+      if (canUseGis) {
+        try {
+          await loadGisScript();
+          const oauth2 = (window as unknown as { google?: GisGlobal }).google?.accounts?.oauth2;
+          if (oauth2) {
+            const tokenResp = await new Promise<GisTokenResp>((resolve, reject) => {
+              const client = oauth2.initTokenClient({
+                client_id: clientId,
+                scope: getGisScopes(scopeMode),
+                prompt: 'select_account',
+                callback: (resp) => {
+                  if (resp?.access_token) resolve(resp);
+                  else {
+                    const e = new Error(resp?.error_description || resp?.error || 'Google sign-in failed') as Error & { code?: string };
+                    if (resp?.error === 'access_denied') e.code = 'auth/popup-closed-by-user';
+                    reject(e);
+                  }
+                },
+                error_callback: (err) => {
+                  const e = new Error(err?.message || err?.type || 'Google popup error') as Error & { code?: string };
+                  if (err?.type === 'popup_closed') e.code = 'auth/popup-closed-by-user';
+                  reject(e);
+                },
+              });
+              client.requestAccessToken({ prompt: 'select_account' });
+            });
+            const accessToken = String(tokenResp.access_token || '');
+            let email = '';
+            let name = '';
+            let photoUrl = '';
+            try {
+              const infoRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+                headers: { Authorization: `Bearer ${accessToken}` },
+              });
+              if (infoRes.ok) {
+                const info = (await infoRes.json()) as { email?: string; name?: string; picture?: string };
+                email = info.email || '';
+                name = info.name || '';
+                photoUrl = info.picture || '';
+              }
+            } catch {
+              // Optional profile lookup failure does not block handing off the valid token
+            }
+            const grantedScope = String(tokenResp.scope || '');
+            const hasYt = scopeMode === 'youtube' && (!grantedScope || grantedScope.includes('youtube'));
+            await completeWithPayload({
+              accessToken,
+              email,
+              name,
+              photoUrl,
+              hasYouTubeScope: hasYt,
+            });
+            return;
+          }
+        } catch (gisErr: unknown) {
+          const gisCode = (gisErr as { code?: string })?.code || '';
+          if (gisCode === 'auth/popup-closed-by-user') {
+            throw gisErr;
+          }
+          // Fall through to Firebase Auth below on non-cancel GIS failures
+        }
+      }
+
       const auth = getFirebaseAuthSafe();
       if (!auth) {
         throw new Error(
@@ -137,6 +295,24 @@ export const AndroidAuthBridge: React.FC = () => {
       const code = (err as { code?: string })?.code || '';
       if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
         setError(es ? 'Inicio de sesión cancelado.' : 'Sign-in cancelled.');
+      } else if (code === 'auth/unauthorized-domain') {
+        setError(
+          es
+            ? 'El dominio localhost no está autorizado en Firebase Auth.'
+            : 'The localhost domain is not authorized in Firebase Auth.'
+        );
+      } else if (code === 'auth/network-request-failed') {
+        setError(
+          es
+            ? 'Sin conexión estable con Google. Revisa tu internet e inténtalo de nuevo.'
+            : 'Network error connecting to Google. Check your connection and try again.'
+        );
+      } else if (code === 'auth/internal-error' || code === 'auth/web-storage-unsupported') {
+        setError(
+          es
+            ? 'El navegador bloqueó el acceso de sesión. Abre este enlace en Chrome con cookies permitidas e inténtalo de nuevo.'
+            : 'The browser blocked sign-in storage. Open this link in Chrome with cookies enabled and try again.'
+        );
       } else {
         setError(
           err instanceof Error

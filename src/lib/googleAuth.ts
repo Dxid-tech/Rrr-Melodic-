@@ -162,6 +162,50 @@ let cachedYtAccessToken: string | null = null;
 let pendingRedirectScope: GoogleAuthScopeMode = 'basic';
 
 const REDIRECT_SCOPE_KEY = 'melodic_google_redirect_scope';
+const SCOPED_TOKEN_CACHE_KEY = 'melodic_google_scoped_tokens';
+const SCOPED_TOKEN_TTL_MS = 50 * 60 * 1000;
+
+interface CachedTokenEntry {
+  token: string;
+  expiresAt: number;
+}
+
+function readCachedTokenEntry(mode: GoogleAuthScopeMode): string | null {
+  try {
+    const raw = localStorage.getItem(SCOPED_TOKEN_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Record<string, CachedTokenEntry | undefined>;
+    const entry = parsed?.[mode];
+    if (!entry || typeof entry.token !== 'string' || !entry.token) return null;
+    if (typeof entry.expiresAt !== 'number' || entry.expiresAt <= Date.now()) {
+      delete parsed[mode];
+      localStorage.setItem(SCOPED_TOKEN_CACHE_KEY, JSON.stringify(parsed));
+      return null;
+    }
+    return entry.token;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedTokenEntry(mode: GoogleAuthScopeMode, token: string): void {
+  try {
+    const raw = localStorage.getItem(SCOPED_TOKEN_CACHE_KEY);
+    const parsed = raw ? (JSON.parse(raw) as Record<string, CachedTokenEntry>) : {};
+    parsed[mode] = { token, expiresAt: Date.now() + SCOPED_TOKEN_TTL_MS };
+    localStorage.setItem(SCOPED_TOKEN_CACHE_KEY, JSON.stringify(parsed));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function clearCachedTokenEntries(): void {
+  try {
+    localStorage.removeItem(SCOPED_TOKEN_CACHE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 function savePendingRedirectScope(mode: GoogleAuthScopeMode): void {
   pendingRedirectScope = mode;
@@ -192,6 +236,7 @@ function storeScopedToken(mode: GoogleAuthScopeMode, token: string): void {
   if (mode === 'youtube') cachedYtAccessToken = token;
   else if (mode === 'gmail') cachedGmailAccessToken = token;
   else if (mode === 'drive') cachedDriveAccessToken = token;
+  if (mode !== 'basic') writeCachedTokenEntry(mode, token);
 }
 
 function getGisScopesForMode(mode: GoogleAuthScopeMode): string[] {
@@ -203,14 +248,23 @@ function getGisScopesForMode(mode: GoogleAuthScopeMode): string[] {
 }
 
 export function getGoogleAccessToken(): string | null {
+  if (!cachedDriveAccessToken) {
+    cachedDriveAccessToken = readCachedTokenEntry('drive');
+  }
   return cachedDriveAccessToken;
 }
 
 export function getGoogleGmailToken(): string | null {
+  if (!cachedGmailAccessToken) {
+    cachedGmailAccessToken = readCachedTokenEntry('gmail');
+  }
   return cachedGmailAccessToken;
 }
 
 export function getGoogleYouTubeToken(): string | null {
+  if (!cachedYtAccessToken) {
+    cachedYtAccessToken = readCachedTokenEntry('youtube');
+  }
   return cachedYtAccessToken;
 }
 
@@ -218,6 +272,7 @@ export function clearGoogleAccessToken(): void {
   cachedDriveAccessToken = null;
   cachedGmailAccessToken = null;
   cachedYtAccessToken = null;
+  clearCachedTokenEntries();
 }
 
 export function initGoogleAuth(
@@ -256,9 +311,8 @@ export function initGoogleAuth(
           name: user.displayName,
           photoUrl: user.photoURL,
         });
-        // Keep Firebase Auth & Firestore cloud sync connected across page reloads
-        // even when in-memory scoped Google OAuth access tokens have reset.
-        onAuthSuccess?.(user, '');
+        // Restore any valid cached YouTube OAuth access token so session stays connected across reloads
+        onAuthSuccess?.(user, getGoogleYouTubeToken() || '');
       } else if (!isSigningIn) {
         clearGoogleAccessToken();
         onAuthCleared?.();

@@ -7820,7 +7820,11 @@ export default function App() {
 
   const forcePhone = displaySettings.disableTabletLayout;
 
-  if (!isApk) {
+  const isAiStudioPreviewHost =
+    typeof window !== 'undefined' &&
+    /^ais-(dev|pre|mob)-[a-z0-9-]+\.[a-z0-9.-]+\.run\.app$/i.test(window.location.hostname);
+
+  if (!isApk && !isAiStudioPreviewHost) {
     return <WebAccessBlockedGate />;
   }
 

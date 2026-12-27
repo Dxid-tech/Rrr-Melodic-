@@ -72,7 +72,12 @@ public class MelodicLoopbackServer {
         }
         try {
             InetAddress loopback = InetAddress.getByName("127.0.0.1");
-            serverSocket = new ServerSocket(0, 50, loopback);
+            try {
+                // Prefer port 5000 to match the authorized http://localhost:5000 OAuth origin
+                serverSocket = new ServerSocket(5000, 50, loopback);
+            } catch (IOException busy) {
+                serverSocket = new ServerSocket(0, 50, loopback);
+            }
             port = serverSocket.getLocalPort();
             running = true;
             requestExecutor = Executors.newCachedThreadPool();
@@ -235,7 +240,18 @@ public class MelodicLoopbackServer {
                 handleRemoteProxy(out, params, headers, headOnly);
             } else if ("/auth-bridge".equals(path) || "/".equals(path)) {
                 handlePublicAsset(out, "/index.html", headOnly, true);
-            } else if (path.startsWith("/assets/") || "/favicon.ico".equals(path)) {
+            } else if (
+                path.startsWith("/assets/")
+                || "/favicon.ico".equals(path)
+                || "/manifest.json".equals(path)
+                || "/sw.js".equals(path)
+                || "/pwa-192x192.png".equals(path)
+                || "/pwa-512x512.png".equals(path)
+                || "/pwa-maskable-512x512.png".equals(path)
+                || "/apple-touch-icon.png".equals(path)
+                || "/icon-192.jpg".equals(path)
+                || "/icon-512.jpg".equals(path)
+            ) {
                 handlePublicAsset(out, path, headOnly, false);
             } else {
                 sendSimpleResponse(out, 404, "Not Found", "text/plain", "Not Found".getBytes(StandardCharsets.UTF_8));

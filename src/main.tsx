@@ -17,7 +17,7 @@ if (!isApkAuthBridge) {
   }
 }
 
-if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+if (!isApkAuthBridge && typeof window !== 'undefined' && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     navigator.serviceWorker
       .register('/sw.js')

@@ -1,5 +1,11 @@
 import { getApp, getApps, initializeApp, type FirebaseApp } from 'firebase/app';
-import { getAuth, type Auth } from 'firebase/auth';
+import {
+  browserLocalPersistence,
+  getAuth,
+  indexedDBLocalPersistence,
+  setPersistence,
+  type Auth,
+} from 'firebase/auth';
 import {
   doc,
   getDocFromServer,
@@ -61,6 +67,11 @@ export function getFirebaseAuthSafe(): Auth | null {
   if (!app) return null;
   try {
     cachedAuth = getAuth(app);
+    void setPersistence(cachedAuth, indexedDBLocalPersistence).catch(() => {
+      if (cachedAuth) {
+        void setPersistence(cachedAuth, browserLocalPersistence).catch(() => {});
+      }
+    });
     return cachedAuth;
   } catch (err) {
     console.warn('[Melodic] Firebase Auth initialization skipped:', err);
@@ -78,6 +89,9 @@ export function getFirestoreDbSafe(): Firestore | null {
       app,
       {
         experimentalAutoDetectLongPolling: true,
+        experimentalLongPollingOptions: {
+          timeoutSeconds: 20,
+        },
         ignoreUndefinedProperties: true,
       },
       dbId
@@ -146,10 +160,19 @@ export function testConnection(): void {
   const db = getFirestoreDbSafe();
   if (!db) return;
   connectionTested = true;
-  void getDocFromServer(doc(db, 'test', 'connection')).catch((error: unknown) => {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-    }
-    // Skip logging for permission-denied or missing doc since default-deny rules block test/connection
-  });
+
+  const runProbe = (attempt: number) => {
+    void getDocFromServer(doc(db, 'test', 'connection')).catch((error: unknown) => {
+      if (error instanceof Error && error.message.includes('the client is offline')) {
+        if (attempt === 0 && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+          window.setTimeout(() => runProbe(1), 2500);
+          return;
+        }
+        console.error('Please check your Firebase configuration.');
+      }
+      // Skip logging for permission-denied or missing doc since default-deny rules block test/connection
+    });
+  };
+
+  runProbe(0);
 }

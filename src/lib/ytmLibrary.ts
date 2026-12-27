@@ -118,6 +118,30 @@ const DEFAULT_HEADERS = {
   'X-Requested-With': 'Melodic',
 };
 
+function saveCachedYtmStatus(status: YtmSessionStatus | null): void {
+  try {
+    if (status && status.connected) {
+      localStorage.setItem(YTM_STATUS_KEY, JSON.stringify(status));
+    } else {
+      localStorage.removeItem(YTM_STATUS_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function loadCachedYtmStatus(): YtmSessionStatus | null {
+  try {
+    const raw = localStorage.getItem(YTM_STATUS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<YtmSessionStatus>;
+    if (!parsed?.connected) return null;
+    return { ...EMPTY_YTM_STATUS, ...parsed, connected: true };
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchYtmSessionStatus(): Promise<YtmSessionStatus> {
   try {
     const res = await fetch('/api/ytm/status', {
@@ -127,11 +151,24 @@ export async function fetchYtmSessionStatus(): Promise<YtmSessionStatus> {
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = (await res.json()) as Partial<YtmSessionStatus>;
-    return {
+    const normalized: YtmSessionStatus = {
       ...EMPTY_YTM_STATUS,
       ...data,
     };
+    if (normalized.connected) {
+      saveCachedYtmStatus(normalized);
+      return normalized;
+    }
+    const cached = loadCachedYtmStatus();
+    if (cached && getGoogleYouTubeToken()) {
+      return cached;
+    }
+    return normalized;
   } catch {
+    const cached = loadCachedYtmStatus();
+    if (cached && getGoogleYouTubeToken()) {
+      return cached;
+    }
     return { ...EMPTY_YTM_STATUS };
   }
 }
@@ -186,7 +223,9 @@ export async function connectYtmGoogleSession(params: {
     if (!res.ok || !data.connected) {
       return { ok: false, error: data.error || `HTTP ${res.status}` };
     }
-    return { ok: true, status: { ...EMPTY_YTM_STATUS, ...data } };
+    const status: YtmSessionStatus = { ...EMPTY_YTM_STATUS, ...data };
+    saveCachedYtmStatus(status);
+    return { ok: true, status };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Connection failed' };
   }
@@ -194,6 +233,7 @@ export async function connectYtmGoogleSession(params: {
 
 export async function disconnectYtmSession(): Promise<boolean> {
   saveYtmCookie('');
+  saveCachedYtmStatus(null);
   try {
     const res = await fetch('/api/ytm/disconnect', {
       method: 'POST',

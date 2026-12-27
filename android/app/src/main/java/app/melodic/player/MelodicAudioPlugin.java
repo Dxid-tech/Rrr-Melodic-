@@ -215,7 +215,7 @@ public class MelodicAudioPlugin extends Plugin {
                     ret.put("cancelled", true);
                     waitingCall.resolve(ret);
                 }
-            }, 1800L);
+            }, 6000L);
         }
     }
 

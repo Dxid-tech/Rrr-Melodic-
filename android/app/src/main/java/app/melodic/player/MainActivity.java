@@ -150,7 +150,7 @@ public class MainActivity extends BridgeActivity {
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (!hasFocus) {
-            keepWebAudioAliveIfPlaying();
+            keepWebAudioAliveIfPlaying(false);
         }
     }
 
@@ -203,15 +203,14 @@ public class MainActivity extends BridgeActivity {
         }
         MelodicAudioPlugin.emitAppBackground();
         super.onPause();
-        keepWebAudioAliveIfPlaying();
+        keepWebAudioAliveIfPlaying(true);
     }
 
     @Override
     public void onStop() {
         isActivityInForeground = false;
         super.onStop();
-        keepWebAudioAliveIfPlaying();
-        triggerAutoHandoffIfNeeded();
+        keepWebAudioAliveIfPlaying(true);
     }
 
     @Override
@@ -385,6 +384,10 @@ public class MainActivity extends BridgeActivity {
     }
 
     private void keepWebAudioAliveIfPlaying() {
+        keepWebAudioAliveIfPlaying(false);
+    }
+
+    private void keepWebAudioAliveIfPlaying(boolean allowAutoHandoff) {
         if (!MediaPlaybackService.isPlaybackActive || MediaPlaybackService.userPaused) {
             keepAliveHandler.removeCallbacks(resumeWebViewTask);
             keepAliveHandler.removeCallbacks(autoHandoffTask);
@@ -400,10 +403,11 @@ public class MainActivity extends BridgeActivity {
             // Best-effort foreground reinforcement
         }
 
-        // Schedule native MediaPlayer fallback shortly after leaving in case WebView paused before JS responded
-        if (!MediaPlaybackService.isNativePlayerActive() && MediaPlaybackService.hasCacheableNativeSource()) {
+        // Wait 2.5s after leaving the Activity before falling back to native MediaPlayer so
+        // dialogs, notification shade, keyboard, or brief app switches never interrupt playback.
+        if (allowAutoHandoff && !MediaPlaybackService.isNativePlayerActive() && MediaPlaybackService.hasCacheableNativeSource()) {
             keepAliveHandler.removeCallbacks(autoHandoffTask);
-            keepAliveHandler.postDelayed(autoHandoffTask, 180L);
+            keepAliveHandler.postDelayed(autoHandoffTask, 2500L);
         }
 
         if (!MediaPlaybackService.isNativePlayerActive()) {
