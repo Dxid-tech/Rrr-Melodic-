@@ -3877,6 +3877,626 @@ async function startServer() {
     return items;
   };
 
+  // --- Piped API helpers (honors user's melodic_piped_instances header/query) ---
+  const DEFAULT_PIPED_SERVER_INSTANCES = [
+    'https://pipedapi.kavin.rocks',
+    'https://pipedapi.adminforge.de',
+    'https://api.piped.private.coffee',
+    'https://pipedapi.in.projectsegfau.lt',
+    'https://pipedapi.privacy.com.de',
+    'https://pipedapi.garudalinux.org',
+  ];
+
+  const sanitizePipedInstance = (raw: string): string | null => {
+    const trimmed = String(raw || '').trim().replace(/\/+$/, '');
+    if (!/^https:\/\/[^\s/]+/i.test(trimmed)) return null;
+    if (!isSafeExternalUrl(trimmed)) return null;
+    try {
+      const u = new URL(trimmed);
+      if (u.protocol !== 'https:') return null;
+      return u.origin + (u.pathname === '/' ? '' : u.pathname.replace(/\/+$/, ''));
+    } catch {
+      return null;
+    }
+  };
+
+  const getPipedInstancesForReq = (req: express.Request): string[] => {
+    const rawList: string[] = [];
+    const headerVal = req.headers['x-piped-instances'];
+    if (typeof headerVal === 'string') {
+      rawList.push(...headerVal.split(','));
+    }
+    const queryVal = req.query.piped;
+    if (typeof queryVal === 'string') {
+      rawList.push(...queryVal.split(','));
+    }
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const candidate of [...rawList, ...DEFAULT_PIPED_SERVER_INSTANCES]) {
+      const norm = sanitizePipedInstance(candidate);
+      if (!norm || seen.has(norm)) continue;
+      seen.add(norm);
+      out.push(norm);
+      if (out.length >= 6) break;
+    }
+    return out;
+  };
+
+  const pipedFetchJson = async (
+    instances: string[],
+    path: string,
+    timeoutMs = 6500
+  ): Promise<{ instance: string; data: any } | null> => {
+    for (const instance of instances) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const resp = await fetch(`${instance}${path}`, {
+          method: 'GET',
+          headers: { Accept: 'application/json', 'User-Agent': BROWSER_HEADERS['User-Agent'] },
+          signal: controller.signal,
+        });
+        if (!resp.ok) continue;
+        const text = await resp.text();
+        if (!text || text.trim().startsWith('<')) continue;
+        const data = JSON.parse(text);
+        if (data && typeof data === 'object' && !data.error) {
+          return { instance, data };
+        }
+      } catch {
+        // Try next Piped instance
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    return null;
+  };
+
+  const extractPipedVideoId = (raw?: string): string | null => {
+    const s = String(raw || '').trim();
+    const m = s.match(/[?&]v=([\w-]{11})/) || s.match(/\/shorts\/([\w-]{11})/) || s.match(/\/live\/([\w-]{11})/);
+    if (m) return m[1];
+    return /^[\w-]{11}$/.test(s) ? s : null;
+  };
+
+  const extractPipedPlaylistId = (raw?: string): string | null => {
+    const s = String(raw || '').trim();
+    const m = s.match(/[?&]list=([\w-]+)/);
+    if (m) return m[1];
+    return /^(PL|OLAK|UU|RD|FL|LL|VL)[\w-]+/.test(s) ? s : null;
+  };
+
+  const extractPipedChannelId = (raw?: string): string | null => {
+    const s = String(raw || '').trim();
+    const m = s.match(/\/channel\/(UC[\w-]{20,26})/);
+    if (m) return m[1];
+    return /^UC[\w-]{20,26}$/.test(s) ? s : null;
+  };
+
+  const formatPipedCount = (val?: number): string => {
+    const n = Number(val || 0);
+    if (!Number.isFinite(n) || n <= 0) return '';
+    if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(1).replace(/\.0$/, '')}B`;
+    if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+    if (n >= 1_000) return `${(n / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
+    return String(Math.round(n));
+  };
+
+  const mapPipedStream = (
+    item: Record<string, any>,
+    fallbackArtist: string,
+    fallbackCover: string,
+    tabHint?: YtChannelTabId
+  ): (RemoteTrack & { subtitle?: string; isShort?: boolean; isLive?: boolean; publishedText?: string; viewsText?: string }) | null => {
+    const videoId = extractPipedVideoId(item?.url || item?.id);
+    if (!videoId) return null;
+    const dur = Number(item?.duration || 0);
+    const isLive = dur === -1 || Boolean(item?.livestream) || tabHint === 'streams';
+    const isShort = Boolean(item?.isShort) || tabHint === 'shorts';
+    const views = formatPipedCount(item?.views);
+    const published = String(item?.uploadedDate || '').trim();
+    const artist = String(item?.uploaderName || item?.uploader || fallbackArtist || 'YouTube').trim();
+    const cover =
+      sanitizeHttpsImageUrl(String(item?.thumbnail || '')) ||
+      `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` ||
+      fallbackCover;
+    return {
+      id: `yt_${videoId}`,
+      title: String(item?.title || videoId).trim(),
+      artist,
+      album: fallbackArtist || artist,
+      platform: 'youtube',
+      cover,
+      duration: isLive ? 0 : Math.max(0, Math.round(dur)),
+      youtubeId: videoId,
+      src: `https://www.youtube.com/watch?v=${videoId}`,
+      subtitle: [views ? `${views} vistas` : '', published].filter(Boolean).join(' · ') || undefined,
+      isShort,
+      isLive,
+      publishedText: published || undefined,
+      viewsText: views ? `${views} vistas` : undefined,
+    };
+  };
+
+  const mapPipedPlaylist = (item: Record<string, any>, fallbackArtist: string) => {
+    const id = extractPipedPlaylistId(item?.url || item?.id);
+    if (!id) return null;
+    const videosNum = Number(item?.videos);
+    return {
+      id,
+      title: String(item?.name || item?.title || 'Playlist').trim(),
+      subtitle: String(item?.uploaderName || fallbackArtist || '').trim() || undefined,
+      cover: sanitizeHttpsImageUrl(String(item?.thumbnail || '')),
+      videoCount: Number.isFinite(videosNum) && videosNum >= 0 ? `${videosNum}` : undefined,
+    };
+  };
+
+  const encodePipedCont = (instance: string, kind: 'channel' | 'tab', payload: string): string =>
+    `piped::${instance}::${kind}::${payload}`;
+
+  const decodePipedCont = (raw: string): { instance: string; kind: 'channel' | 'tab'; payload: string } | null => {
+    if (!raw.startsWith('piped::')) return null;
+    const first = raw.indexOf('::', 7);
+    if (first < 0) return null;
+    const instance = sanitizePipedInstance(raw.slice(7, first));
+    const second = raw.indexOf('::', first + 2);
+    if (!instance || second < 0) return null;
+    const kind = raw.slice(first + 2, second);
+    const payload = raw.slice(second + 2);
+    if ((kind !== 'channel' && kind !== 'tab') || !payload) return null;
+    return { instance, kind, payload };
+  };
+
+  const fetchPipedChannelPayload = async (
+    instances: string[],
+    rawId: string,
+    tab: YtChannelTabId,
+    fallbackTitle: string,
+    fallbackCover: string
+  ) => {
+    const cleanId = rawId.replace(/^@/, '');
+    const isUc = /^UC[\w-]{20,26}$/.test(cleanId);
+    const base = isUc
+      ? await pipedFetchJson(instances, `/channel/${encodeURIComponent(cleanId)}`, 6500)
+      : (await pipedFetchJson(instances, `/c/${encodeURIComponent(cleanId)}`, 6500)) ||
+        (await pipedFetchJson(instances, `/user/${encodeURIComponent(cleanId)}`, 6500));
+    if (!base) return null;
+    const { instance, data } = base;
+    const resolvedId = String(data.id || cleanId);
+    const chTitle = String(data.name || fallbackTitle || 'YouTube').trim();
+    const chCover = sanitizeHttpsImageUrl(String(data.avatarUrl || '')) || fallbackCover;
+    const chBanner = sanitizeHttpsImageUrl(String(data.bannerUrl || '')) || undefined;
+    const chDesc = String(data.description || '').trim() || undefined;
+    let wikiBioExtra = '';
+    if ((tab === 'about' || tab === 'videos') && chTitle && chTitle !== 'YouTube' && (!chDesc || chDesc.length < 140)) {
+      wikiBioExtra = (await fetchArtistBiography(chTitle)) || '';
+    }
+    const enrichedDesc =
+      wikiBioExtra && chDesc && !chDesc.toLowerCase().includes(wikiBioExtra.slice(0, 32).toLowerCase())
+        ? `${wikiBioExtra}\n\n${chDesc}`
+        : wikiBioExtra || chDesc;
+    const subsNum = Number(data.subscriberCount);
+    const chSubs = Number.isFinite(subsNum) && subsNum >= 0 ? `${formatPipedCount(subsNum)} suscriptores` : undefined;
+    const pipedTabs: Array<{ name?: string; data?: string }> = Array.isArray(data.tabs) ? data.tabs : [];
+
+    const availableTabs: YtChannelTabId[] = ['videos'];
+    const names = pipedTabs.map((t) => String(t?.name || '').toLowerCase());
+    if (names.some((n) => n.includes('short'))) availableTabs.push('shorts');
+    if (names.some((n) => n.includes('live') || n.includes('stream'))) availableTabs.push('streams');
+    availableTabs.push('playlists', 'about');
+
+    const channel: YtChannelSummary = {
+      id: resolvedId,
+      title: chTitle,
+      cover: chCover,
+      banner: chBanner,
+      description: enrichedDesc,
+      subscribers: chSubs,
+      verified: Boolean(data.verified),
+      url: `https://www.youtube.com/channel/${resolvedId}`,
+    };
+
+    if (tab === 'about') {
+      return { channel, tab, items: [], playlists: [], continuation: null, hasMore: false, availableTabs };
+    }
+
+    if (tab === 'videos') {
+      const items = (Array.isArray(data.relatedStreams) ? data.relatedStreams : [])
+        .map((s: any) => mapPipedStream(s, chTitle, chCover, 'videos'))
+        .filter(Boolean);
+      const next = typeof data.nextpage === 'string' && data.nextpage ? data.nextpage : null;
+      return {
+        channel,
+        tab,
+        items,
+        playlists: [],
+        continuation: next ? encodePipedCont(instance, 'channel', next) : null,
+        hasMore: Boolean(next && items.length > 0),
+        availableTabs,
+      };
+    }
+
+    const matcher =
+      tab === 'shorts'
+        ? (n: string) => n.includes('short')
+        : tab === 'streams'
+        ? (n: string) => n.includes('live') || n.includes('stream')
+        : (n: string) => n.includes('playlist');
+    const matchedTab = pipedTabs.find((t) => matcher(String(t?.name || '').toLowerCase()) && t?.data);
+    if (!matchedTab?.data) {
+      return { channel, tab, items: [], playlists: [], continuation: null, hasMore: false, availableTabs };
+    }
+
+    const tabRes = await pipedFetchJson([instance], `/channels/tabs?data=${encodeURIComponent(matchedTab.data)}`, 7000);
+    const content: any[] = Array.isArray(tabRes?.data?.content) ? tabRes!.data.content : [];
+    const next = typeof tabRes?.data?.nextpage === 'string' && tabRes.data.nextpage ? tabRes.data.nextpage : null;
+
+    if (tab === 'playlists') {
+      const playlists = content.map((p) => mapPipedPlaylist(p, chTitle)).filter(Boolean);
+      return {
+        channel,
+        tab,
+        items: [],
+        playlists,
+        continuation: next ? encodePipedCont(instance, 'tab', next) : null,
+        hasMore: Boolean(next && playlists.length > 0),
+        availableTabs,
+      };
+    }
+
+    const items = content.map((s) => mapPipedStream(s, chTitle, chCover, tab)).filter(Boolean);
+    return {
+      channel,
+      tab,
+      items,
+      playlists: [],
+      continuation: next ? encodePipedCont(instance, 'tab', next) : null,
+      hasMore: Boolean(next && items.length > 0),
+      availableTabs,
+    };
+  };
+
+  const wikiBioCache = new Map<string, { at: number; bio: string }>();
+  const fetchArtistBiography = async (name: string): Promise<string> => {
+    const clean = String(name || '')
+      .replace(/\s*-\s*topic$/i, '')
+      .replace(/\s*vevo$/i, '')
+      .replace(/\s*(official|oficial)\s*$/i, '')
+      .replace(/\s*\(official.*?\)/gi, '')
+      .trim();
+    if (!clean || clean.length < 2) return '';
+    const key = clean.toLowerCase();
+    const cached = wikiBioCache.get(key);
+    if (cached && Date.now() - cached.at < 30 * 60 * 1000) {
+      return cached.bio;
+    }
+    const MUSIC_RE =
+      /cantante|músic[oa]|musician|singer|banda|band|raper[oa]|rapper|dj|productor|producer|compositor|composer|discografía|discography|artista|artist|group|grupo|álbum|album|canción|song|reggaetón|reggaeton|hip.?hop|rock|pop|rap|trap|jazz|electr[oó]nic/i;
+
+    const fetchSummary = async (
+      langCode: 'es' | 'en',
+      title: string,
+      signal: AbortSignal,
+      requireMusicHint = false
+    ): Promise<string> => {
+      try {
+        const sumUrl = `https://${langCode}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(
+          title.replace(/\s+/g, '_')
+        )}`;
+        const sumResp = await fetch(sumUrl, {
+          headers: { 'User-Agent': BROWSER_HEADERS['User-Agent'] },
+          signal,
+        });
+        if (!sumResp.ok) return '';
+        const sumJson = (await sumResp.json()) as any;
+        if (sumJson?.type === 'disambiguation') return '';
+        const extract = String(sumJson?.extract || '').trim();
+        if (extract.length < 40) return '';
+        if (requireMusicHint && !MUSIC_RE.test(`${sumJson?.description || ''} ${extract}`)) {
+          return '';
+        }
+        return extract;
+      } catch {
+        return '';
+      }
+    };
+
+    const tryWikiLang = async (langCode: 'es' | 'en'): Promise<string> => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3200);
+      try {
+        // 1) Try direct page summary first (fast & accurate for unique artist names like Shakira, Daft Punk, Rosalía)
+        const directSummary = await fetchSummary(langCode, clean, controller.signal, true);
+        if (directSummary) return directSummary;
+
+        // 2) Disambiguated search query
+        const suffix = langCode === 'es' ? 'cantante músico banda' : 'singer musician band';
+        const queries = [`${clean} ${suffix}`, clean];
+        for (const qText of queries) {
+          const searchUrl = `https://${langCode}.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
+            qText
+          )}&format=json&srlimit=4&origin=*`;
+          const sResp = await fetch(searchUrl, {
+            headers: { 'User-Agent': BROWSER_HEADERS['User-Agent'] },
+            signal: controller.signal,
+          });
+          if (!sResp.ok) continue;
+          const sJson = (await sResp.json()) as any;
+          const hits: Array<{ title?: string; snippet?: string }> = sJson?.query?.search || [];
+          const musicHit = hits.find((h) => MUSIC_RE.test(`${h.title || ''} ${h.snippet || ''}`));
+          if (musicHit?.title) {
+            const bio = await fetchSummary(langCode, musicHit.title, controller.signal, false);
+            if (bio) return bio;
+          }
+        }
+        return '';
+      } catch {
+        return '';
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    const bio = (await tryWikiLang('es')) || (await tryWikiLang('en')) || '';
+    if (wikiBioCache.size >= 160) {
+      const oldest = wikiBioCache.keys().next().value;
+      if (oldest) wikiBioCache.delete(oldest);
+    }
+    wikiBioCache.set(key, { at: Date.now(), bio });
+    return bio;
+  };
+
+  const fetchPipedArtistPayload = async (
+    instances: string[],
+    rawId: string,
+    rawQuery: string
+  ) => {
+    let artistId = sanitizeYtChannelId(rawId) || '';
+    const relatedArtists: Array<{
+      id: string;
+      kind: 'album' | 'single' | 'playlist' | 'artist';
+      title: string;
+      subtitle: string;
+      year?: string;
+      cover: string;
+    }> = [];
+    const seenRelated = new Set<string>();
+
+    if (rawQuery) {
+      const s = await pipedFetchJson(
+        instances,
+        `/search?q=${encodeURIComponent(rawQuery)}&filter=music_artists`,
+        6500
+      );
+      const hits: any[] = Array.isArray(s?.data?.items) ? s!.data.items : [];
+      for (const hit of hits) {
+        if (hit?.type !== 'channel') continue;
+        const cid = extractPipedChannelId(hit?.url);
+        if (!cid) continue;
+        if (!artistId) {
+          artistId = cid;
+          continue;
+        }
+        if (cid === artistId || seenRelated.has(cid)) continue;
+        seenRelated.add(cid);
+        const subs = Number(hit?.subscribers);
+        relatedArtists.push({
+          id: cid,
+          kind: 'artist',
+          title: String(hit?.name || 'Artista').trim(),
+          subtitle:
+            Number.isFinite(subs) && subs > 0
+              ? `${formatPipedCount(subs)} suscriptores`
+              : String(hit?.description || 'Artista').trim(),
+          cover: sanitizeHttpsImageUrl(String(hit?.thumbnail || '')),
+        });
+      }
+    }
+
+    const chRes = artistId
+      ? await pipedFetchJson(instances, `/channel/${encodeURIComponent(artistId)}`, 6500)
+      : null;
+    const chData = chRes?.data || null;
+    const inst = chRes?.instance || instances[0] || '';
+    const artistName = String(chData?.name || rawQuery || 'Artista').trim();
+    const artistCover = sanitizeHttpsImageUrl(String(chData?.avatarUrl || ''));
+    const artistBanner = sanitizeHttpsImageUrl(String(chData?.bannerUrl || '')) || artistCover;
+    const description = String(chData?.description || '').trim() || undefined;
+    const subsNum = Number(chData?.subscriberCount);
+    const subscribers =
+      Number.isFinite(subsNum) && subsNum >= 0 ? `${formatPipedCount(subsNum)} suscriptores` : undefined;
+
+    const topSongs: RemoteTrack[] = [];
+    const videos: RemoteTrack[] = [];
+    const albums: Array<{
+      id: string;
+      kind: 'album' | 'single' | 'playlist' | 'artist';
+      title: string;
+      subtitle: string;
+      year?: string;
+      cover: string;
+    }> = [];
+    const singles: Array<{
+      id: string;
+      kind: 'album' | 'single' | 'playlist' | 'artist';
+      title: string;
+      subtitle: string;
+      year?: string;
+      cover: string;
+    }> = [];
+    const playlists: Array<{
+      id: string;
+      kind: 'album' | 'single' | 'playlist' | 'artist';
+      title: string;
+      subtitle: string;
+      year?: string;
+      cover: string;
+    }> = [];
+
+    if (Array.isArray(chData?.relatedStreams)) {
+      for (const s of chData.relatedStreams) {
+        const tr = mapPipedStream(s, artistName, artistCover);
+        if (tr && !tr.isShort) {
+          topSongs.push(tr);
+          videos.push(tr);
+        }
+      }
+    }
+
+    const pipedTabs: Array<{ name?: string; data?: string }> = Array.isArray(chData?.tabs) ? chData.tabs : [];
+    const loadTab = async (matcher: (n: string) => boolean): Promise<any[]> => {
+      const t = pipedTabs.find((x) => matcher(String(x?.name || '').toLowerCase()) && x?.data);
+      if (!t?.data || !inst) return [];
+      const r = await pipedFetchJson([inst], `/channels/tabs?data=${encodeURIComponent(t.data)}`, 6000);
+      return Array.isArray(r?.data?.content) ? r!.data.content : [];
+    };
+
+    const searchName = artistName || rawQuery;
+    const [albTab, plTab, songS, albS, plS, chS, wikiBio] = await Promise.all([
+      loadTab((n) => n.includes('album') || n.includes('release')),
+      loadTab((n) => n.includes('playlist')),
+      searchName
+        ? pipedFetchJson(instances, `/search?q=${encodeURIComponent(searchName)}&filter=music_songs`, 6000)
+        : Promise.resolve(null),
+      searchName
+        ? pipedFetchJson(instances, `/search?q=${encodeURIComponent(searchName)}&filter=music_albums`, 6000)
+        : Promise.resolve(null),
+      searchName
+        ? pipedFetchJson(instances, `/search?q=${encodeURIComponent(searchName)}&filter=playlists`, 6000)
+        : Promise.resolve(null),
+      searchName && relatedArtists.length < 4
+        ? pipedFetchJson(instances, `/search?q=${encodeURIComponent(`${searchName} music`)}&filter=channels`, 5500)
+        : Promise.resolve(null),
+      searchName && (!description || description.length < 140)
+        ? fetchArtistBiography(searchName)
+        : Promise.resolve(''),
+    ]);
+
+    if (Array.isArray(songS?.data?.items)) {
+      for (const s of songS!.data.items) {
+        const tr = mapPipedStream(s, artistName, artistCover);
+        if (tr && !topSongs.some((x) => x.youtubeId === tr.youtubeId)) {
+          topSongs.push(tr);
+        }
+        const upUrl = String(s?.uploaderUrl || '');
+        const upCid = extractPipedChannelId(upUrl);
+        const upName = String(s?.uploaderName || '').trim();
+        if (
+          upCid &&
+          upCid !== artistId &&
+          !seenRelated.has(upCid) &&
+          upName &&
+          upName.toLowerCase() !== artistName.toLowerCase()
+        ) {
+          seenRelated.add(upCid);
+          relatedArtists.push({
+            id: upCid,
+            kind: 'artist',
+            title: upName,
+            subtitle: 'Artista relacionado',
+            cover: sanitizeHttpsImageUrl(String(s?.uploaderAvatar || s?.thumbnail || '')),
+          });
+        }
+      }
+    }
+
+    if (Array.isArray(chS?.data?.items)) {
+      for (const hit of chS!.data.items) {
+        const cid = extractPipedChannelId(hit?.url);
+        if (!cid || cid === artistId || seenRelated.has(cid)) continue;
+        seenRelated.add(cid);
+        const subs = Number(hit?.subscribers);
+        relatedArtists.push({
+          id: cid,
+          kind: 'artist',
+          title: String(hit?.name || 'Canal').trim(),
+          subtitle: Number.isFinite(subs) && subs > 0 ? `${formatPipedCount(subs)} suscriptores` : 'Recomendado',
+          cover: sanitizeHttpsImageUrl(String(hit?.thumbnail || '')),
+        });
+        if (relatedArtists.length >= 16) break;
+      }
+    }
+
+    const seenAlb = new Set<string>();
+    for (const raw of [...albTab, ...(Array.isArray(albS?.data?.items) ? albS!.data.items : [])]) {
+      const id = extractPipedPlaylistId(raw?.url || raw?.id);
+      if (!id || seenAlb.has(id)) continue;
+      const up = String(raw?.uploaderName || '').toLowerCase();
+      if (
+        up &&
+        !albTab.includes(raw) &&
+        !up.includes(artistName.toLowerCase()) &&
+        !artistName.toLowerCase().includes(up)
+      ) {
+        continue;
+      }
+      seenAlb.add(id);
+      const countNum = Number(raw?.videos);
+      const kind: 'album' | 'single' =
+        Number.isFinite(countNum) && countNum > 0 && countNum <= 4 ? 'single' : 'album';
+      const item = {
+        id,
+        kind,
+        title: String(raw?.name || raw?.title || 'Álbum').trim(),
+        subtitle:
+          [raw?.uploaderName, Number.isFinite(countNum) && countNum > 0 ? `${countNum} pistas` : '']
+            .filter(Boolean)
+            .join(' · ') || (kind === 'single' ? 'Single / EP' : 'Álbum'),
+        cover: sanitizeHttpsImageUrl(String(raw?.thumbnail || '')),
+      };
+      if (kind === 'single') singles.push(item);
+      else albums.push(item);
+    }
+
+    const seenPl = new Set<string>();
+    for (const raw of [...plTab, ...(Array.isArray(plS?.data?.items) ? plS!.data.items : [])]) {
+      const id = extractPipedPlaylistId(raw?.url || raw?.id);
+      if (!id || seenPl.has(id) || seenAlb.has(id)) continue;
+      seenPl.add(id);
+      const countNum = Number(raw?.videos);
+      playlists.push({
+        id,
+        kind: 'playlist',
+        title: String(raw?.name || raw?.title || 'Playlist').trim(),
+        subtitle:
+          [raw?.uploaderName, Number.isFinite(countNum) && countNum > 0 ? `${countNum} pistas` : '']
+            .filter(Boolean)
+            .join(' · ') || 'Playlist',
+        cover: sanitizeHttpsImageUrl(String(raw?.thumbnail || '')),
+      });
+      if (playlists.length >= 30) break;
+    }
+
+    if (!chData && !topSongs.length && !albums.length && !singles.length && !playlists.length) {
+      return null;
+    }
+
+    const combinedDesc =
+      wikiBio && description && !description.toLowerCase().includes(wikiBio.slice(0, 32).toLowerCase())
+        ? `${wikiBio}\n\n${description}`
+        : wikiBio || description || undefined;
+
+    return {
+      artist: {
+        id: artistId || `piped_${encodeURIComponent(artistName.toLowerCase())}`,
+        name: artistName,
+        subtitle: subscribers || 'Piped / YouTube Music',
+        subscribers,
+        description: combinedDesc,
+        cover: artistCover || topSongs[0]?.cover || '',
+        banner: artistBanner || artistCover || '',
+        verified: Boolean(chData?.verified),
+      },
+      topSongs: topSongs.slice(0, 50),
+      albums: albums.slice(0, 30),
+      singles: singles.slice(0, 30),
+      playlists: playlists.slice(0, 30),
+      videos: videos.slice(0, 30),
+      relatedArtists: relatedArtists.slice(0, 16),
+    };
+  };
+
+
   app.get('/api/yt-artist', async (req, res) => {
     const rawId = String(req.query.id || '').trim().slice(0, 120);
     const rawQuery = String(req.query.q || '').trim().slice(0, 140);
@@ -3894,6 +4514,84 @@ async function startServer() {
       return;
     }
 
+    const pipedInstances = getPipedInstancesForReq(req);
+    try {
+      const pipedResult = await fetchPipedArtistPayload(pipedInstances, rawId, rawQuery).catch(() => null);
+      if (
+        pipedResult &&
+        (pipedResult.topSongs.length > 0 ||
+          pipedResult.albums.length > 0 ||
+          pipedResult.singles.length > 0 ||
+          pipedResult.playlists.length > 0)
+      ) {
+        let extraRelated: Array<{
+          id: string;
+          kind: 'album' | 'single' | 'playlist' | 'artist';
+          title: string;
+          subtitle: string;
+          year?: string;
+          cover: string;
+        }> = [];
+        let extraDesc: string | undefined;
+        try {
+          const idForYtm = sanitizeYtChannelId(pipedResult.artist.id);
+          if (idForYtm) {
+            const ytmData = (await ytmPost('browse', { browseId: idForYtm }, 5500)) as Record<string, any>;
+            const hdr =
+              ytmData?.header?.musicImmersiveHeaderRenderer ||
+              ytmData?.header?.musicVisualHeaderRenderer ||
+              ytmData?.header?.musicDetailHeaderRenderer ||
+              {};
+            extraDesc = readRunsText(hdr?.description) || undefined;
+            const secs: Array<Record<string, any>> =
+              ytmData?.contents?.singleColumnBrowseResultsRenderer?.tabs?.[0]?.tabRenderer?.content
+                ?.sectionListRenderer?.contents || [];
+            for (const sec of secs) {
+              const c = sec?.musicCarouselShelfRenderer;
+              if (!c) continue;
+              const st = readRunsText(c?.header?.musicCarouselShelfBasicHeaderRenderer?.title).toLowerCase();
+              if (/también te guste|might also like|fans also like|similar|artistas/.test(st)) {
+                for (const row of extractShelfTwoRowItems(c)) {
+                  const p = parseArtistTwoRowItem(row, 'artist');
+                  if (p && p.id.startsWith('UC')) extraRelated.push(p);
+                }
+              }
+            }
+          }
+        } catch {
+          // Keep Piped result cleanly
+        }
+        const mergedRelMap = new Map<string, typeof extraRelated[number]>();
+        for (const r of [...extraRelated, ...pipedResult.relatedArtists]) {
+          if (r?.id && !mergedRelMap.has(r.id)) mergedRelMap.set(r.id, r);
+        }
+        const rawBio = extraDesc || pipedResult.artist.description || '';
+        const wikiExtra =
+          rawBio.length < 140 ? await fetchArtistBiography(pipedResult.artist.name || rawQuery) : '';
+        const finalBio =
+          wikiExtra && rawBio && !rawBio.toLowerCase().includes(wikiExtra.slice(0, 32).toLowerCase())
+            ? `${wikiExtra}\n\n${rawBio}`
+            : wikiExtra || rawBio || undefined;
+        const mergedPayload = {
+          ...pipedResult,
+          artist: {
+            ...pipedResult.artist,
+            description: finalBio,
+          },
+          relatedArtists: [...mergedRelMap.values()].slice(0, 20),
+        };
+        if (ytArtistCache.size >= 80) {
+          const oldestKey = ytArtistCache.keys().next().value;
+          if (oldestKey) ytArtistCache.delete(oldestKey);
+        }
+        ytArtistCache.set(cacheKey, { at: Date.now(), data: mergedPayload });
+        res.json(mergedPayload);
+        return;
+      }
+    } catch {
+      // Fall through to InnerTube handler below
+    }
+
     try {
       let artistId = validatedId;
       if (!artistId && rawQuery) {
@@ -3904,6 +4602,27 @@ async function startServer() {
       }
 
       if (!artistId) {
+        const bioOnly = rawQuery ? await fetchArtistBiography(rawQuery) : '';
+        if (bioOnly) {
+          res.json({
+            artist: {
+              id: `wiki_${encodeURIComponent(rawQuery.toLowerCase())}`,
+              name: rawQuery,
+              subtitle: 'Biografía de artista',
+              description: bioOnly,
+              cover: '',
+              banner: '',
+              verified: false,
+            },
+            topSongs: [],
+            albums: [],
+            singles: [],
+            playlists: [],
+            videos: [],
+            relatedArtists: [],
+          });
+          return;
+        }
         res.status(404).json({
           error: 'Artista no encontrado en YouTube Music',
           artist: null,
@@ -4103,6 +4822,16 @@ async function startServer() {
       const mergedVideos = mergeUniqueById(videos, [], 24);
       const mergedRelated = mergeUniqueById(relatedArtists, [], 20);
 
+      const wikiFallback =
+        !description || description.length < 140
+          ? artistName
+            ? await fetchArtistBiography(artistName)
+            : ''
+          : '';
+      const finalBio =
+        wikiFallback && description && !description.toLowerCase().includes(wikiFallback.slice(0, 32).toLowerCase())
+          ? `${wikiFallback}\n\n${description}`
+          : wikiFallback || description || '';
       const payload = {
         artist: {
           id: artistId,
@@ -4110,7 +4839,7 @@ async function startServer() {
           subtitle: [subscribers, monthlyListeners].filter(Boolean).join(' • ') || 'Artista de YouTube Music',
           subscribers: subscribers || undefined,
           monthlyListeners: monthlyListeners || undefined,
-          description: description || undefined,
+          description: finalBio || undefined,
           cover: cover || mergedTopSongs[0]?.cover || '',
           banner: banner || cover || '',
           shufflePlaylistId: shufflePlaylistId || undefined,
@@ -4224,6 +4953,28 @@ async function startServer() {
       return;
     }
 
+    // Try Piped FIRST for channel metadata, videos, shorts, streams, playlists, and about
+    if (!continuation && rawId) {
+      const pipedInstances = getPipedInstancesForReq(req);
+      const fallbackTitle = String(req.query.name || '').trim().slice(0, 140) || 'YouTube';
+      const fallbackCover = sanitizeHttpsImageUrl(String(req.query.cover || '').trim());
+      const pipedData = await fetchPipedChannelPayload(
+        pipedInstances,
+        rawId,
+        tab,
+        fallbackTitle,
+        fallbackCover
+      ).catch(() => null);
+      if (
+        pipedData &&
+        (tab === 'about' ||
+          (tab === 'playlists' ? pipedData.playlists.length > 0 : pipedData.items.length > 0))
+      ) {
+        res.json(pipedData);
+        return;
+      }
+    }
+
     try {
       const channelId = rawId ? await resolveYtChannelBrowseId(rawId) : null;
       if (!continuation && !channelId) {
@@ -4288,6 +5039,10 @@ async function startServer() {
       if (tab === 'about') {
         const aboutExtra = extractYtChannelAboutDetails(data);
         if (aboutExtra.description && !channel.description) channel.description = aboutExtra.description;
+        if (!channel.description && channel.title && channel.title !== 'YouTube') {
+          const bioFallback = await fetchArtistBiography(channel.title);
+          if (bioFallback) channel.description = bioFallback;
+        }
         if (aboutExtra.subscribers && !channel.subscribers) channel.subscribers = aboutExtra.subscribers;
         if (aboutExtra.videoCount && !channel.videoCount) channel.videoCount = aboutExtra.videoCount;
         if (aboutExtra.joinedText) channel.joinedText = aboutExtra.joinedText;
@@ -4371,7 +5126,8 @@ async function startServer() {
       rawTab === 'shorts' || rawTab === 'streams' || rawTab === 'playlists' || rawTab === 'about'
         ? rawTab
         : 'videos';
-    const continuation = sanitizeYtContinuation(body.continuation);
+    const rawCont = String(body.continuation || '');
+    const continuation = rawCont.startsWith('piped::') ? rawCont : sanitizeYtContinuation(body.continuation);
     if (!continuation) {
       res.status(400).json({ error: 'Invalid continuation token' });
       return;
@@ -4379,6 +5135,53 @@ async function startServer() {
     const channelId = sanitizeYtChannelId(rawId);
     const fallbackTitle = String(body.name || '').trim().slice(0, 140) || 'YouTube';
     const fallbackCover = sanitizeHttpsImageUrl(String(body.cover || '').trim());
+
+    // Handle Piped pagination tokens directly
+    const pipedTok = decodePipedCont(String(body.continuation || ''));
+    if (pipedTok) {
+      const path =
+        pipedTok.kind === 'tab'
+          ? `/nextpage/channels/tabs?nextpage=${encodeURIComponent(pipedTok.payload)}`
+          : `/nextpage/channel/${encodeURIComponent(channelId || rawId)}?nextpage=${encodeURIComponent(pipedTok.payload)}`;
+      const nextRes = await pipedFetchJson([pipedTok.instance], path, 8000);
+      if (!nextRes) {
+        res.json({ channel: null, tab, items: [], playlists: [], continuation: null, hasMore: false });
+        return;
+      }
+      const rawItems: any[] = Array.isArray(nextRes.data?.content)
+        ? nextRes.data.content
+        : Array.isArray(nextRes.data?.relatedStreams)
+        ? nextRes.data.relatedStreams
+        : [];
+      const nextPage =
+        typeof nextRes.data?.nextpage === 'string' && nextRes.data.nextpage
+          ? nextRes.data.nextpage
+          : null;
+      if (tab === 'playlists') {
+        const playlists = rawItems.map((p) => mapPipedPlaylist(p, fallbackTitle)).filter(Boolean);
+        res.json({
+          channel: channelId ? { id: channelId, title: fallbackTitle, cover: fallbackCover } : null,
+          tab,
+          items: [],
+          playlists,
+          continuation: nextPage ? encodePipedCont(pipedTok.instance, pipedTok.kind, nextPage) : null,
+          hasMore: Boolean(nextPage && playlists.length > 0),
+        });
+        return;
+      }
+      const videos = rawItems
+        .map((s) => mapPipedStream(s, fallbackTitle, fallbackCover, tab))
+        .filter(Boolean);
+      res.json({
+        channel: channelId ? { id: channelId, title: fallbackTitle, cover: fallbackCover } : null,
+        tab,
+        items: videos,
+        playlists: [],
+        continuation: nextPage ? encodePipedCont(pipedTok.instance, pipedTok.kind, nextPage) : null,
+        hasMore: Boolean(nextPage && videos.length > 0),
+      });
+      return;
+    }
 
     try {
       const contData = await ytWebPost('browse', { continuation }, 10000);
@@ -5421,6 +6224,25 @@ async function startServer() {
       res.status(400).json({ error: 'Invalid playlist ID' });
       return;
     }
+
+    // Try Piped FIRST for playlist/album loading
+    const pipedInstances = getPipedInstancesForReq(req);
+    const pipedPl = await pipedFetchJson(pipedInstances, `/playlists/${encodeURIComponent(listId)}`, 7500).catch(
+      () => null
+    );
+    if (pipedPl?.data && Array.isArray(pipedPl.data.relatedStreams) && pipedPl.data.relatedStreams.length > 0) {
+      const plTitle = String(pipedPl.data.name || 'Playlist').trim();
+      const plUploader = String(pipedPl.data.uploader || 'YouTube').trim();
+      const plCover = sanitizeHttpsImageUrl(String(pipedPl.data.thumbnailUrl || ''));
+      const tracks = pipedPl.data.relatedStreams
+        .map((s: any) => mapPipedStream(s, plUploader, plCover))
+        .filter(Boolean);
+      if (tracks.length > 0) {
+        res.json({ title: plTitle, tracks });
+        return;
+      }
+    }
+
     const data = await fetchYtMusicPlaylistServer(listId, {
       seedVideoId: seedVideoId && /^[\w-]{11}$/.test(seedVideoId) ? seedVideoId : undefined,
     });

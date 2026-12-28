@@ -4,10 +4,18 @@ import {
   AlertTriangle,
   ArrowDown,
   AudioLines,
+  Bell,
+  BellRing,
   Clock,
+  Copy,
   Disc3,
   Download,
+  ExternalLink,
+  EyeOff,
+  Folder,
   FolderSync,
+  Globe,
+  ImagePlus,
   Layers,
   ListEnd,
   ListMusic,
@@ -16,14 +24,18 @@ import {
   MoreVertical,
   Palette,
   Pause,
+  Pencil,
   Play,
   Plus,
   Radio,
   RefreshCw,
+  RotateCcw,
   Share2,
+  Shuffle,
   SkipForward,
   SlidersHorizontal,
   Sparkles,
+  Trash2,
   User,
   X,
 } from 'lucide-react';
@@ -188,7 +200,6 @@ import { HomeView } from './components/HomeView';
 import { SearchView } from './components/SearchView';
 import { LibraryView } from './components/LibraryView';
 import { CollectionDetailTarget, CollectionDetailView } from './components/CollectionDetailView';
-import { StreamingView } from './components/StreamingView';
 import { SettingsView } from './components/SettingsView';
 import { FullPlayerDrawer } from './components/FullPlayerDrawer';
 import { ActiveSheet, SheetsAndModals } from './components/SheetsAndModals';
@@ -208,6 +219,10 @@ import {
   getMiniPlayerBgLabel,
 } from './components/settings/LyricsAndDownloadsSubpages';
 import { MelodicBrandMark } from './components/MelodicBrandMark';
+import { CodecFormatBadge, resolveTrackCodecSpecs } from './components/CodecFormatBadge';
+import { LyricoIcon } from './components/LyricoIcon';
+import { autoMatchTrackWithLyrico } from './lib/lyricoEngine';
+import { StationStarsIcon } from './components/StationStarsIcon';
 import { HomeNavIcon, LibraryFolderIcon, SearchNavIcon, SettingsHexIcon } from './components/NavIcons';
 
 const DEFAULT_AUDIO_SETTINGS: AudioEngineSettings = {
@@ -684,12 +699,17 @@ export default function App() {
   const [contextTrack, setContextTrack] = useState<Track | null>(null);
   const [importLinkError, setImportLinkError] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [likeCenterBurstKey, setLikeCenterBurstKey] = useState(0);
+  const likeCenterBurstTimerRef = useRef<number | null>(null);
   const [coverZoom, setCoverZoom] = useState<{
     title: string;
     artist: string;
     src?: string;
     track?: Partial<Track> | null;
   } | null>(null);
+  const [coverZoomSpecsMap, setCoverZoomSpecsMap] = useState<Record<string, AudioStreamSpecs>>({});
+  const [coverZoomProbingId, setCoverZoomProbingId] = useState<string | null>(null);
+  const [coverZoomLyricoBusy, setCoverZoomLyricoBusy] = useState(false);
   const mainScrollRef = useRef<HTMLElement | null>(null);
   const playerSwipeStartRef = useRef<{ x: number; y: number } | null>(null);
   const playerSwipeAtRef = useRef(0);
@@ -1372,6 +1392,64 @@ export default function App() {
     [recentHistory, unavailableVideoIds]
   );
 
+  // Background audio spec probe when opening "Carátula y más opciones" for a remote track
+  useEffect(() => {
+    const zTrack = coverZoom?.track;
+    if (!zTrack?.id) return;
+    const matched = allTracks.find((t) => t.id === zTrack.id);
+    const merged = matched ? { ...zTrack, ...matched } : zTrack;
+    if (
+      currentTrack?.id === zTrack.id &&
+      (currentAudioSpecs.codec || currentAudioSpecs.bitrateKbps || currentAudioSpecs.contentLength)
+    ) {
+      return;
+    }
+    if (coverZoomSpecsMap[zTrack.id]) return;
+    if (merged.platform === 'local' && merged.codec && merged.fileSize) return;
+    const ytId = merged.youtubeId || extractYouTubeId(merged.src || '');
+    if (!ytId) return;
+
+    let cancelled = false;
+    setCoverZoomProbingId(zTrack.id);
+    const durParam =
+      typeof merged.duration === 'number' && merged.duration > 0
+        ? `&duration=${Math.round(merged.duration)}`
+        : '';
+    void safeApiFetchJson<AudioStreamSpecs & { url?: string }>(
+      `/api/yt-audio?videoId=${encodeURIComponent(ytId)}${durParam}`,
+      { timeoutMs: 9000 }
+    )
+      .then((res) => {
+        if (cancelled || !res) return;
+        if (res.codec || res.mimeType || res.bitrateKbps || res.sampleRateHz || res.contentLength) {
+          setCoverZoomSpecsMap((prev) => ({
+            ...prev,
+            [zTrack.id!]: {
+              codec: res.codec,
+              mimeType: res.mimeType,
+              bitrateKbps: res.bitrateKbps,
+              sampleRateHz: res.sampleRateHz,
+              bitDepth: res.bitDepth,
+              contentLength: res.contentLength,
+              contentLengthEstimated: res.contentLengthEstimated,
+              source: res.source,
+              itag: res.itag,
+            },
+          }));
+        }
+      })
+      .catch(() => {
+        // Ignore non-fatal probe failure
+      })
+      .finally(() => {
+        if (!cancelled) setCoverZoomProbingId((curr) => (curr === zTrack.id ? null : curr));
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [allTracks, coverZoom, coverZoomSpecsMap, currentAudioSpecs, currentTrack?.id]);
+
   useEffect(() => {
     audioEngine.setMediaSessionEnabled(prefs.notif_media !== false);
   }, [prefs.notif_media]);
@@ -1383,21 +1461,9 @@ export default function App() {
   }, [accentColor]);
 
   useEffect(() => {
-    const applyUiScale = () => {
-      const rawScale = Number(displaySettings.uiScale);
-      const scale = Math.max(80, Math.min(140, Number.isFinite(rawScale) ? Math.round(rawScale) : 100));
-      const isCompactPhone = window.innerWidth <= 420;
-      const effectiveScale =
-        isCompactPhone && scale > 100
-          ? Math.round(100 + (scale - 100) * 0.55)
-          : scale;
-      document.documentElement.style.fontSize = `${(effectiveScale / 100) * 16}px`;
-      document.documentElement.style.setProperty('--ui-scale', String(effectiveScale / 100));
-    };
-    applyUiScale();
-    window.addEventListener('resize', applyUiScale);
+    document.documentElement.style.fontSize = '16px';
+    document.documentElement.style.setProperty('--ui-scale', '1');
     return () => {
-      window.removeEventListener('resize', applyUiScale);
       document.documentElement.style.fontSize = '';
       document.documentElement.style.removeProperty('--ui-scale');
     };
@@ -1405,11 +1471,29 @@ export default function App() {
 
   // Sync Web Audio DSP options
   useEffect(() => {
+    let uiDolby: boolean | undefined;
+    let uiSpatial: boolean | undefined;
+    let uiNorm: boolean | undefined;
+    try {
+      const uiRaw = JSON.parse(localStorage.getItem('melodic_interface_prefs') || '{}') as {
+        dolbyAtmos?: boolean;
+        spatialAudio3d?: boolean;
+        loudnessNormalization?: boolean;
+      };
+      if (typeof uiRaw.dolbyAtmos === 'boolean') uiDolby = uiRaw.dolbyAtmos;
+      if (typeof uiRaw.spatialAudio3d === 'boolean') uiSpatial = uiRaw.spatialAudio3d;
+      if (typeof uiRaw.loudnessNormalization === 'boolean') uiNorm = uiRaw.loudnessNormalization;
+    } catch {
+      // Ignore storage errors
+    }
     audioEngine.setDspOptions({
       monoPlayback: audioSettings.monoPlayback,
       stereoSwap: audioSettings.stereoSwap,
       soxCutoffRatio: audioSettings.soxCutoffRatio,
       audioDriver: audioSettings.audioDriver,
+      ...(typeof uiDolby === 'boolean' ? { dolbyAtmos: uiDolby } : {}),
+      ...(typeof uiSpatial === 'boolean' ? { spatialAudio3d: uiSpatial } : {}),
+      ...(typeof uiNorm === 'boolean' ? { loudnessNormalization: uiNorm } : {}),
     });
   }, [
     audioSettings.monoPlayback,
@@ -3295,29 +3379,37 @@ export default function App() {
 
   const toggleLike = useCallback(
     (track: Track) => {
-      let nowLiked = false;
+      const nowLiked = !likedTrackIds.has(track.id);
       setLikedTrackIds((prev) => {
         const next = new Set(prev);
-        nowLiked = !next.has(track.id);
         if (nowLiked) next.add(track.id);
         else next.delete(track.id);
         localStorage.setItem('melodic_liked_ids', JSON.stringify([...next]));
-        showToast(
-          nowLiked
-            ? resolveLanguage(lang) === 'es'
-              ? 'Añadido a favoritos'
-              : 'Added to favorites'
-            : resolveLanguage(lang) === 'es'
-            ? 'Quitado de favoritos'
-            : 'Removed from favorites'
-        );
         return next;
       });
+      showToast(
+        nowLiked
+          ? resolveLanguage(lang) === 'es'
+            ? 'Añadido a favoritos'
+            : 'Added to favorites'
+          : resolveLanguage(lang) === 'es'
+          ? 'Quitado de favoritos'
+          : 'Removed from favorites'
+      );
+      if (nowLiked) {
+        if (likeCenterBurstTimerRef.current) {
+          window.clearTimeout(likeCenterBurstTimerRef.current);
+        }
+        setLikeCenterBurstKey((k) => k + 1);
+        likeCenterBurstTimerRef.current = window.setTimeout(() => {
+          setLikeCenterBurstKey(0);
+        }, 1340);
+      }
       if (firebaseUid && !nowLiked) {
         void removeCloudLikedTrack(firebaseUid, track.id).catch(() => {});
       }
     },
-    [firebaseUid, lang, showToast]
+    [firebaseUid, lang, likedTrackIds, showToast]
   );
 
   const createPlaylist = useCallback(
@@ -7077,7 +7169,7 @@ export default function App() {
 
   const buildBackupData = () => ({
     app: 'Melodic',
-    version: '2.0.9',
+    version: '2.1.2',
     exportedAt: Date.now(),
     likedTrackIds: [...likedTrackIds],
     playlists,
@@ -7530,10 +7622,6 @@ export default function App() {
         } else {
           await loadMultimediaCatalog(true);
         }
-      } else if (detailStack.length === 0 && activeTab === 'streaming') {
-        if (activePlugins.length === 0) {
-          await loadMultimediaCatalog(false);
-        }
       } else {
         await loadMultimediaCatalog(false);
       }
@@ -7549,8 +7637,6 @@ export default function App() {
         showToast(es ? 'Biblioteca actualizada' : 'Library refreshed');
       } else if (detailStack.length === 0 && activeTab === 'search') {
         showToast(es ? 'Búsqueda actualizada' : 'Search refreshed');
-      } else if (detailStack.length === 0 && activeTab === 'streaming') {
-        showToast(es ? 'Streaming actualizado' : 'Streaming refreshed');
       } else {
         showToast(es ? 'Actualizado' : 'Refreshed');
       }
@@ -7820,14 +7906,6 @@ export default function App() {
 
   const forcePhone = displaySettings.disableTabletLayout;
 
-  const isAiStudioPreviewHost =
-    typeof window !== 'undefined' &&
-    /^ais-(dev|pre|mob)-[a-z0-9-]+\.[a-z0-9.-]+\.run\.app$/i.test(window.location.hostname);
-
-  if (!isApk && !isAiStudioPreviewHost) {
-    return <WebAccessBlockedGate />;
-  }
-
   return (
     <div
       className={`melodic-app-shell h-full w-full max-w-full overflow-hidden flex ${
@@ -8057,10 +8135,7 @@ export default function App() {
         <div
           className="fixed top-0 inset-x-0 z-20 pointer-events-none h-[max(2.6rem,calc(var(--safe-top)+1rem))]"
           style={{
-            background:
-              detailStack.length === 0 && activeTab === 'home'
-                ? 'linear-gradient(180deg, color-mix(in srgb, var(--accent) 14%, rgba(5,5,7,0.22)) 0%, transparent 100%)'
-                : 'linear-gradient(180deg, color-mix(in srgb, var(--accent) 16%, rgba(7,7,8,0.48)) 0%, color-mix(in srgb, var(--accent) 6%, rgba(7,7,8,0.18)) 55%, transparent 100%)',
+            background: 'transparent',
           }}
           aria-hidden="true"
         />
@@ -8283,6 +8358,14 @@ export default function App() {
                 setLibSubtab('subscriptions');
               }}
               onRemoveLocalTracks={removeLocalTracks}
+              onSaveAsPlaylist={(name, desc, tracks) => {
+                createPlaylist(name, desc, tracks);
+                showToast(
+                  resolveLanguage(lang) === 'es'
+                    ? `Playlist guardada (${tracks.length} pistas)`
+                    : `Playlist saved (${tracks.length} tracks)`
+                );
+              }}
             />
           ) : null}
 
@@ -8345,6 +8428,9 @@ export default function App() {
                 setPendingSettingsSubpage(null);
                 switchMainTab('settings');
               }}
+              onOpenYtmLogin={() => setActiveSheet('ytmusicLogin')}
+              ytmConnected={Boolean(ytmSession?.connected || googleSignedIn || googleAccount?.email || loadYtmCookie())}
+              ytmAvatar={googleAccount?.photoUrl || undefined}
               eqEnabled={eqEnabled}
               onOpenEq={() => setActiveSheet('eq')}
               onStartRadio={(t) => void startTrackRadio(t)}
@@ -8408,7 +8494,6 @@ export default function App() {
                 }
                 showToast(translate(lang, 'playNextToast'));
               }}
-              onOpenStreaming={() => switchMainTab('streaming')}
               refreshTick={refreshTick}
             />
           )}
@@ -8621,7 +8706,6 @@ export default function App() {
                 clearSubscriptions();
                 showToast(resolveLanguage(lang) === 'es' ? 'Suscripciones eliminadas' : 'Subscriptions cleared');
               }}
-              onOpenStreaming={() => switchMainTab('streaming')}
               onToggleLike={toggleLike}
               onPlayNextTracks={(tracksToInsert) => {
                 if (!tracksToInsert.length) return;
@@ -8639,81 +8723,6 @@ export default function App() {
                 }
                 showToast(translate(lang, 'playNextToast'));
               }}
-            />
-          )}
-
-          {detailStack.length === 0 && activeTab === 'streaming' && (
-            <StreamingView
-              lang={lang}
-              accentColor={accentColor}
-              streaming={streamingSettings}
-              googleAccount={googleAccount}
-              googleSignedIn={googleSignedIn}
-              offlineDownloads={offlineDownloads}
-              onUpdateStreaming={(patch) => {
-                setStreamingSettings((prev) => {
-                  const next = { ...prev, ...patch };
-                  try {
-                    localStorage.setItem('melodic_streaming_settings', JSON.stringify(next));
-                  } catch {
-                    // Ignore
-                  }
-                  return next;
-                });
-              }}
-              onOpenBrowserLinkImport={() => setActiveSheet('importLink')}
-              onOpenGoogleLogin={() => {
-                pendingCloudDriveRef.current = true;
-                setActiveSheet('googleLogin');
-              }}
-              onGoogleSignIn={() => {
-                pendingCloudDriveRef.current = true;
-                return handleGoogleSignIn();
-              }}
-              onGoogleAccountUpdated={(acc) => {
-                setGoogleSignedIn(true);
-                setGoogleAccount(acc);
-                try {
-                  localStorage.setItem('melodic_yt_account', JSON.stringify(acc));
-                } catch {
-                  // Ignore storage errors
-                }
-              }}
-              onSignOutGoogle={() =>
-                handleSignOutGoogleAndYtm(
-                  resolveLanguage(lang) === 'es' ? 'Sesión de Google cerrada' : 'Google signed out'
-                )
-              }
-              onImportStreamUrl={handleImportLink}
-              onImportPluginTracks={(pluginTracks, sourceName) => {
-                if (!pluginTracks.length) return;
-                setImportedTracks((prev) => {
-                  const seen = new Set(prev.map((t) => t.id));
-                  const fresh = pluginTracks.filter((t) => !seen.has(t.id));
-                  const next = [...fresh, ...prev];
-                  persistImportedCatalog(next);
-                  return next;
-                });
-                createPlaylist(sourceName, `${pluginTracks.length} tracks`, pluginTracks);
-              }}
-              onDriveTracksCached={(cachedTracks, folderName, addAsPlaylist) => {
-                if (!cachedTracks.length) return;
-                setOfflineDownloads((prev) => {
-                  const seen = new Set(cachedTracks.map((t) => t.id));
-                  return [...cachedTracks, ...prev.filter((item) => !seen.has(item.id))];
-                });
-                const folderPrefs = loadStorageFolderPrefs();
-                if (folderPrefs.cacheFolderName && folderPrefs.autoSaveCacheToFolder && !addAsPlaylist) {
-                  cachedTracks.forEach((tr) => {
-                    void exportSingleCachedTrack(tr.id);
-                  });
-                }
-                if (addAsPlaylist && folderName) {
-                  createPlaylist(`Google Drive · ${folderName}`, `${cachedTracks.length} tracks`, cachedTracks);
-                }
-              }}
-              onPlayTrack={(track) => playTrackFromList([track], 0, true)}
-              onToast={showToast}
             />
           )}
 
@@ -8833,7 +8842,9 @@ export default function App() {
                 const nextVal = !prefs[k];
                 localStorage.setItem(`melodic_${k}`, nextVal ? '1' : '0');
                 setPrefs((prev) => ({ ...prev, [k]: nextVal }));
-                if (k === 'norm') audioEngine.setVolume(audioEngine.getVolume());
+                if (k === 'norm') {
+                  audioEngine.setDspOptions({ loudnessNormalization: nextVal });
+                }
               }}
               onUpdateProfile={(p) => {
                 setProfile(p);
@@ -8995,15 +9006,7 @@ export default function App() {
           } bottom-0 left-0 right-0 z-30 flex flex-col pointer-events-none transform-gpu`}
           style={{ transform: 'translate3d(0, 0, 0)' }}
         >
-          {/* Soft ambient bottom fade keeps transparent nav icons & labels razor-clean over scrolling text */}
-          <div
-            className="absolute inset-x-0 bottom-0 h-[calc(100%+2.5rem)] pointer-events-none -z-10"
-            style={{
-              background:
-                'linear-gradient(to top, rgba(5,5,7,0.96) 0%, rgba(5,5,7,0.84) 44%, rgba(5,5,7,0.34) 76%, transparent 100%)',
-            }}
-            aria-hidden="true"
-          />
+          {/* Bottom area intentionally 100% transparent */}
           {currentTrack && (
             <div
               role="button"
@@ -9033,32 +9036,16 @@ export default function App() {
               }}
               onClick={() => setFullPlayerOpen(true)}
               onKeyDown={(e) => { if (e.key === 'Enter') setFullPlayerOpen(true); }}
-              className={`pointer-events-auto relative overflow-hidden flex items-center gap-2.5 sm:gap-3 cursor-pointer transition-all ${
-                (displaySettings.miniPlayerBgStyle || 'follow_theme') === 'pure_black'
-                  ? 'bg-black border border-white/[0.12] shadow-[0_8px_28px_rgba(0,0,0,0.65)]'
-                  : (displaySettings.miniPlayerBgStyle || 'follow_theme') === 'transparent'
-                  ? 'bg-black/30 border border-white/[0.16] backdrop-blur-md shadow-[0_8px_24px_rgba(0,0,0,0.38)]'
-                  : (displaySettings.miniPlayerBgStyle || 'follow_theme') === 'blur'
-                  ? 'backdrop-blur-2xl bg-white/[0.1] border border-white/[0.18] shadow-[0_8px_28px_rgba(0,0,0,0.45)]'
-                  : (displaySettings.miniPlayerBgStyle || 'follow_theme') === 'gradient'
-                  ? 'backdrop-blur-xl bg-gradient-to-r from-[#18181f]/90 via-[#101318]/85 to-black/90 border border-white/[0.14] shadow-[0_8px_28px_rgba(0,0,0,0.5)]'
-                  : 'backdrop-blur-2xl bg-[#0c0c12]/78 border border-white/[0.14] shadow-[0_10px_30px_rgba(0,0,0,0.55)] active:bg-[#16161f]/85'
-              } ${
+              className={`pointer-events-auto relative overflow-hidden flex items-center gap-2.5 sm:gap-3 cursor-pointer transition-all bg-transparent backdrop-blur-none border-0 shadow-none ${
                 (displaySettings.miniPlayerShape || 'capsule') === 'capsule'
                   ? 'mx-3 mb-1.5 rounded-full pl-2 pr-2.5 py-1.5'
                   : 'mx-2 mb-1.5 rounded-2xl px-2.5 py-2'
               }`}
-              style={
-                (displaySettings.miniPlayerBgStyle || 'follow_theme') === 'gradient'
-                  ? {
-                      backgroundImage: `linear-gradient(120deg, ${accentColor}33 0%, rgba(16,18,22,0.92) 55%, rgba(9,9,13,0.96) 100%)`,
-                      borderColor: `${accentColor}44`,
-                    }
-                  : (displaySettings.miniPlayerBgStyle || 'follow_theme') === 'transparent' ||
-                    (displaySettings.miniPlayerBgStyle || 'follow_theme') === 'follow_theme'
-                  ? { borderColor: `${accentColor}38` }
-                  : undefined
-              }
+              style={{
+                backgroundColor: 'transparent',
+                backgroundImage: 'none',
+                boxShadow: 'none',
+              }}
               aria-label={resolveLanguage(lang) === 'es' ? 'Abrir reproductor' : 'Open player'}
             >
               <CoverArt
@@ -9125,10 +9112,208 @@ export default function App() {
             {moreNavOpen && (
               <div
                 role="menu"
-                aria-label="Más opciones"
-                className="absolute right-3 bottom-[calc(100%+4px)] w-56 max-w-[calc(100vw-1.5rem)] rounded-[24px] border border-white/10 bg-[#0b0c10]/90 backdrop-blur-2xl shadow-[0_18px_48px_rgba(0,0,0,0.68)] overflow-hidden"
+                aria-label="Menú Melodic"
+                className="absolute right-3 bottom-[calc(100%+8px)] w-72 max-w-[calc(100vw-1.5rem)] max-h-[72dvh] overflow-y-auto rounded-[26px] border-[1.5px] bg-[#0b0c10]/94 backdrop-blur-2xl shadow-[0_18px_48px_rgba(0,0,0,0.72)]"
+                style={{ borderColor: `${accentColor}88` }}
               >
-                <div className="p-1.5 space-y-0.5">
+                <div className="p-2 space-y-0.5">
+                  {/* 1. Dar favoritos (FIRST) */}
+                  {(() => {
+                    const favTarget = currentTrack || allTracks[0] || null;
+                    const favFilled = favTarget ? likedTrackIds.has(favTarget.id) : false;
+                    return (
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            if (favTarget) {
+                              toggleLike(favTarget);
+                            } else {
+                              setMoreNavOpen(false);
+                              openCollectionDetail({ kind: 'favorites' });
+                            }
+                          }}
+                          className="flex-1 min-w-0 px-3 py-2.5 rounded-[16px] flex items-center gap-3 text-[14px] font-bold text-white hover:bg-white/[0.08] transition-colors"
+                        >
+                          <LikeStarsIcon
+                            className="w-[22px] h-[22px] shrink-0"
+                            filled={favFilled}
+                            style={favFilled ? { color: accentColor } : undefined}
+                          />
+                          <span className="truncate" style={favFilled ? { color: accentColor } : undefined}>
+                            {resolveLanguage(lang) === 'es'
+                              ? favFilled
+                                ? 'Quitar de favoritos'
+                                : 'Dar favoritos'
+                              : favFilled
+                              ? 'Remove favorite'
+                              : 'Favorite'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMoreNavOpen(false);
+                            openCollectionDetail({ kind: 'favorites' });
+                          }}
+                          className="shrink-0 px-2.5 py-1.5 rounded-full text-[10.5px] font-bold border hover:bg-white/[0.08] transition-colors"
+                          style={{ borderColor: `${accentColor}66`, color: accentColor }}
+                        >
+                          {resolveLanguage(lang) === 'es' ? 'Ver' : 'View'}
+                        </button>
+                      </div>
+                    );
+                  })()}
+
+                  {/* 2. Buscador (SECOND) */}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreNavOpen(false);
+                      switchMainTab('search');
+                    }}
+                    className={`w-full px-3 py-2.5 rounded-[16px] flex items-center gap-3 text-[14px] font-bold transition-colors ${
+                      activeTab === 'search' ? 'bg-white/[0.1]' : 'hover:bg-white/[0.08]'
+                    }`}
+                  >
+                    <span style={{ color: accentColor }} className="flex shrink-0">
+                      <SearchNavIcon active={activeTab === 'search'} className="w-[21px] h-[21px]" />
+                    </span>
+                    <span style={{ color: activeTab === 'search' ? accentColor : '#ffffff' }}>
+                      {translate(lang, 'search')}
+                    </span>
+                  </button>
+
+                  {/* 3. Inicio (THIRD) */}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreNavOpen(false);
+                      switchMainTab('home');
+                    }}
+                    className={`w-full px-3 py-2.5 rounded-[16px] flex items-center gap-3 text-[14px] font-bold transition-colors ${
+                      activeTab === 'home' ? 'bg-white/[0.1]' : 'hover:bg-white/[0.08]'
+                    }`}
+                  >
+                    <span style={{ color: accentColor }} className="flex shrink-0">
+                      <HomeNavIcon active={activeTab === 'home'} className="w-[21px] h-[21px]" />
+                    </span>
+                    <span style={{ color: activeTab === 'home' ? accentColor : '#ffffff' }}>
+                      {translate(lang, 'home')}
+                    </span>
+                  </button>
+
+                  {/* 4. Biblioteca (FOURTH) */}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreNavOpen(false);
+                      switchMainTab('library');
+                    }}
+                    className={`w-full px-3 py-2.5 rounded-[16px] flex items-center gap-3 text-[14px] font-bold transition-colors ${
+                      activeTab === 'library' ? 'bg-white/[0.1]' : 'hover:bg-white/[0.08]'
+                    }`}
+                  >
+                    <span style={{ color: accentColor }} className="flex shrink-0">
+                      <LibraryFolderIcon active={activeTab === 'library'} className="w-[21px] h-[21px]" />
+                    </span>
+                    <span style={{ color: activeTab === 'library' ? accentColor : '#ffffff' }}>
+                      {translate(lang, 'library')}
+                    </span>
+                  </button>
+
+                  <div className="my-1.5 mx-2 border-b border-white/10" aria-hidden="true" />
+
+                  {/* Source filter (moved from Home top-right) */}
+                  <div className="px-1.5 py-1">
+                    <div
+                      className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-white/[0.05] border border-white/10"
+                      role="group"
+                      aria-label="Source filter"
+                    >
+                      {(
+                        [
+                          ['all', translate(lang, 'all')],
+                          ['local', translate(lang, 'local')],
+                          ['network', translate(lang, 'network')],
+                        ] as const
+                      ).map(([id, label]) => {
+                        const active = homeSourceFilter === id;
+                        return (
+                          <button
+                            key={id}
+                            type="button"
+                            onClick={() => {
+                              setHomeSourceFilter(id);
+                              localStorage.setItem('melodic_home_filter', id);
+                            }}
+                            className={`min-h-[30px] px-2 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                              active ? 'text-black' : 'text-zinc-300 hover:text-white'
+                            }`}
+                            style={active ? { backgroundColor: accentColor } : undefined}
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Station, Shuffle & Subscriptions (moved from Home top-right) */}
+                  {(currentTrack || allTracks[0]) && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        const target = currentTrack || allTracks[0];
+                        setMoreNavOpen(false);
+                        if (target) void startTrackRadio(target);
+                      }}
+                      className="w-full px-3.5 py-2.5 rounded-[16px] flex items-center gap-3 text-[13.5px] font-medium text-zinc-100 hover:bg-white/[0.08] transition-colors"
+                    >
+                      <StationStarsIcon className="w-[18px] h-[18px] shrink-0" style={{ color: accentColor }} />
+                      <span>{translate(lang, 'startRadio')}</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreNavOpen(false);
+                      void handleShuffleAllArtists();
+                    }}
+                    className="w-full px-3.5 py-2.5 rounded-[16px] flex items-center gap-3 text-[13.5px] font-medium text-zinc-100 hover:bg-white/[0.08] transition-colors"
+                  >
+                    <Shuffle className="w-[18px] h-[18px] shrink-0" style={{ color: accentColor }} />
+                    <span>{resolveLanguage(lang) === 'es' ? 'Reproducción aleatoria' : 'Shuffle'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreNavOpen(false);
+                      setDetailStack([]);
+                      setActiveTab('library');
+                      setLibSubtab('subscriptions');
+                    }}
+                    className="w-full px-3.5 py-2.5 rounded-[16px] flex items-center gap-3 text-[13.5px] font-medium text-zinc-100 hover:bg-white/[0.08] transition-colors"
+                  >
+                    {subscriptions.length > 0 ? (
+                      <BellRing className="w-[18px] h-[18px] shrink-0" style={{ color: accentColor }} />
+                    ) : (
+                      <Bell className="w-[18px] h-[18px] shrink-0" style={{ color: accentColor }} />
+                    )}
+                    <span>{resolveLanguage(lang) === 'es' ? 'Suscripciones' : 'Subscriptions'}</span>
+                  </button>
+
+                  <div className="my-1.5 mx-2 border-b border-white/10" aria-hidden="true" />
+
                   <button
                     type="button"
                     role="menuitem"
@@ -9176,7 +9361,6 @@ export default function App() {
                       {eqEnabled ? 'ON' : 'OFF'}
                     </span>
                   </button>
-                  <div className="my-1 mx-2 border-b border-white/10" aria-hidden="true" />
                   <button
                     type="button"
                     role="menuitem"
@@ -9303,18 +9487,6 @@ export default function App() {
                     role="menuitem"
                     onClick={() => {
                       setMoreNavOpen(false);
-                      setActiveSheet('queue');
-                    }}
-                    className="w-full px-3.5 py-2.5 rounded-[16px] flex items-center gap-3 text-[13.5px] font-medium text-zinc-100 hover:bg-white/[0.08] transition-colors"
-                  >
-                    <ListMusic className="w-[18px] h-[18px] shrink-0" style={{ color: accentColor }} />
-                    <span>Cola de reproducción</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMoreNavOpen(false);
                       setActiveSheet('timer');
                     }}
                     className="w-full px-3.5 py-2.5 rounded-[16px] flex items-center justify-between text-[13.5px] font-medium text-zinc-100 hover:bg-white/[0.08] transition-colors"
@@ -9334,140 +9506,162 @@ export default function App() {
                     role="menuitem"
                     onClick={() => {
                       setMoreNavOpen(false);
-                      switchMainTab('streaming');
+                      setPendingSettingsSubpage('soundcloud');
+                      switchMainTab('settings');
                     }}
                     className="w-full px-3.5 py-2.5 rounded-[16px] flex items-center gap-3 text-[13.5px] font-medium text-zinc-100 hover:bg-white/[0.08] transition-colors"
                   >
-                    <Radio className="w-[18px] h-[18px] shrink-0" style={{ color: accentColor }} />
-                    <span>{translate(lang, 'streaming')}</span>
+                    <Globe className="w-[18px] h-[18px] shrink-0" style={{ color: accentColor }} />
+                    <span>Piped (Instancias)</span>
                   </button>
+
+                  {/* Image / Wallpaper options (moved from Home top-right) */}
+                  <div className="my-1.5 mx-2 border-b border-white/10" aria-hidden="true" />
+                  <label className="w-full px-3.5 py-2.5 rounded-[16px] flex items-center gap-3 text-[13px] font-medium text-zinc-100 hover:bg-white/[0.08] cursor-pointer transition-colors">
+                    <ImagePlus className="w-[17px] h-[17px] shrink-0" style={{ color: accentColor }} />
+                    <span className="truncate">
+                      {resolveLanguage(lang) === 'es' ? 'Cambiar imagen / GIF cabecera' : 'Change header image / GIF'}
+                    </span>
+                    <input
+                      type="file"
+                      accept="image/*,.gif,.webp,.png,.jpg,.jpeg"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        setMoreNavOpen(false);
+                        if (file) void handleUploadHeaderBanner(file);
+                      }}
+                    />
+                  </label>
+                  <label className="w-full px-3.5 py-2.5 rounded-[16px] flex items-center gap-3 text-[13px] font-medium text-zinc-100 hover:bg-white/[0.08] cursor-pointer transition-colors">
+                    <ImagePlus className="w-[17px] h-[17px] shrink-0" style={{ color: accentColor }} />
+                    <span className="truncate">
+                      {resolveLanguage(lang) === 'es' ? 'Cambiar imagen / GIF principal' : 'Change home image / GIF'}
+                    </span>
+                    <input
+                      type="file"
+                      accept="image/*,.gif,.webp,.png,.jpg,.jpeg"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        setMoreNavOpen(false);
+                        if (file) void handleUploadHomeHero(file);
+                      }}
+                    />
+                  </label>
+                  <label className="w-full px-3.5 py-2.5 rounded-[16px] flex items-center gap-3 text-[13px] font-medium text-zinc-100 hover:bg-white/[0.08] cursor-pointer transition-colors">
+                    <ImagePlus className="w-[17px] h-[17px] shrink-0" style={{ color: accentColor }} />
+                    <span className="truncate">
+                      {resolveLanguage(lang) === 'es' ? 'Subir fondo de pantalla' : 'Upload wallpaper'}
+                    </span>
+                    <input
+                      type="file"
+                      accept="image/*,.gif,.webp,.png,.jpg,.jpeg"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        setMoreNavOpen(false);
+                        if (file) void handleUploadCustomBg(file);
+                      }}
+                    />
+                  </label>
+                  {resolvedHeaderBanner && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreNavOpen(false);
+                        handleClearHeaderBanner();
+                      }}
+                      className="w-full px-3.5 py-2.5 rounded-[16px] flex items-center gap-3 text-[13px] font-medium text-rose-300 hover:bg-rose-500/15 transition-colors"
+                    >
+                      <Trash2 className="w-[17px] h-[17px] shrink-0" />
+                      <span className="truncate">
+                        {resolveLanguage(lang) === 'es' ? 'Quitar imagen cabecera' : 'Remove header image'}
+                      </span>
+                    </button>
+                  )}
+                  {resolvedHomeHero && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreNavOpen(false);
+                        handleResetHomeHero();
+                      }}
+                      className="w-full px-3.5 py-2.5 rounded-[16px] flex items-center gap-3 text-[13px] font-medium text-zinc-300 hover:bg-white/[0.08] transition-colors"
+                    >
+                      <RotateCcw className="w-[17px] h-[17px] shrink-0" />
+                      <span className="truncate">
+                        {resolveLanguage(lang) === 'es' ? 'Restaurar carátula dinámica' : 'Restore dynamic cover'}
+                      </span>
+                    </button>
+                  )}
+                  {resolvedCustomBg && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreNavOpen(false);
+                        void clearCustomVisualBlob('app_bg');
+                        setCustomBg('');
+                        setResolvedCustomBg('');
+                        localStorage.removeItem('melodic_custom_bg');
+                        showToast(resolveLanguage(lang) === 'es' ? 'Fondo quitado' : 'Background removed');
+                      }}
+                      className="w-full px-3.5 py-2.5 rounded-[16px] flex items-center gap-3 text-[13px] font-medium text-rose-300 hover:bg-rose-500/15 transition-colors"
+                    >
+                      <Trash2 className="w-[17px] h-[17px] shrink-0" />
+                      <span className="truncate">
+                        {resolveLanguage(lang) === 'es' ? 'Quitar fondo de pantalla' : 'Remove wallpaper'}
+                      </span>
+                    </button>
+                  )}
                 </div>
               </div>
             )}
 
-            <nav
-              className={`w-full grid grid-cols-5 items-center px-1.5 rounded-[28px] select-none touch-manipulation transition-all ${
-                displaySettings.slimNavBar ? 'min-h-[52px] py-0.5' : 'min-h-[64px] py-1'
-              } ${
-                (displaySettings.liquidGlass ?? true) && !displaySettings.reduceEffects
-                  ? 'bg-[#0e0f14]/55 backdrop-blur-2xl border border-white/[0.12] shadow-[0_10px_32px_rgba(0,0,0,0.45)]'
-                  : (displaySettings.liquidGlass ?? true)
-                  ? 'bg-[#0e0f14]/88 border border-white/[0.1]'
-                  : 'bg-transparent border border-transparent shadow-none'
-              }`}
-              style={{ contain: 'layout style paint' }}
-              aria-label="Mobile navigation"
-            >
-              {navItems.map((item) => {
-                const Icon = item.icon;
-                const active = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      setMoreNavOpen(false);
-                      switchMainTab(item.id);
-                    }}
-                    aria-label={item.label}
-                    className={`${
-                      displaySettings.slimNavBar ? 'min-h-[46px]' : 'min-h-[56px]'
-                    } w-full min-w-0 px-0.5 flex flex-col items-center justify-center gap-0.5 transition-transform active:scale-95 touch-manipulation`}
-                  >
-                    <span
-                      className={`flex items-center justify-center transition-all pointer-events-none rounded-full ${
-                        active ? 'px-2.5 sm:px-3.5 py-1.5' : 'px-2 sm:px-2.5 py-1'
-                      }`}
-                      style={{
-                        color: active ? accentColor : `${accentColor}bf`,
-                        backgroundColor: active ? `${accentColor}1f` : 'transparent',
-                      }}
-                    >
-                      <Icon active={active} className="w-[22px] h-[22px] sm:w-[24px] sm:h-[24px] shrink-0 pointer-events-none" />
-                    </span>
-                    <span
-                      className="text-[10.5px] leading-none font-medium truncate max-w-full px-0.5 pointer-events-none"
-                      style={{
-                        color: active ? '#ffffff' : 'rgba(255,255,255,0.78)',
-                        textShadow: '0 1px 4px rgba(0,0,0,0.85)',
-                      }}
-                    >
-                      {item.label}
-                    </span>
-                  </button>
-                );
-              })}
+            <div className="w-full mb-2 flex items-center justify-end gap-2.5 pr-0.5 select-none touch-manipulation">
+              {detailStack.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreNavOpen(false);
+                    popCollectionDetail();
+                  }}
+                  aria-label={resolveLanguage(lang) === 'es' ? 'Volver / Retroceso' : 'Back'}
+                  className="h-11 px-4 rounded-full bg-transparent backdrop-blur-none border-[1.5px] text-xs font-bold transition-transform active:scale-95"
+                  style={{
+                    backgroundColor: 'transparent',
+                    borderColor: accentColor,
+                    color: accentColor,
+                    boxShadow: 'none',
+                  }}
+                >
+                  {resolveLanguage(lang) === 'es' ? '← Atrás' : '← Back'}
+                </button>
+              )}
 
               <button
                 type="button"
                 onClick={() => setMoreNavOpen((prev) => !prev)}
-                aria-label="Más opciones"
+                aria-label="Menú Melodic"
                 aria-expanded={moreNavOpen}
-                className={`${
-                  displaySettings.slimNavBar ? 'min-h-[46px]' : 'min-h-[56px]'
-                } w-full min-w-0 px-0.5 flex flex-col items-center justify-center gap-0.5 transition-transform active:scale-95 touch-manipulation`}
-              >
-                <span
-                  className={`flex items-center justify-center transition-all pointer-events-none rounded-full ${
-                    moreNavOpen || activeTab === 'settings' || activeTab === 'streaming'
-                      ? 'px-2.5 sm:px-3.5 py-1.5'
-                      : 'px-2 sm:px-2.5 py-1'
-                  }`}
-                  style={{
-                    color:
-                      moreNavOpen || activeTab === 'settings' || activeTab === 'streaming'
-                        ? accentColor
-                        : `${accentColor}bf`,
-                    backgroundColor:
-                      moreNavOpen || activeTab === 'settings' || activeTab === 'streaming'
-                        ? `${accentColor}1f`
-                        : 'transparent',
-                  }}
-                >
-                  <MoreVertical className="w-[22px] h-[22px] sm:w-[24px] sm:h-[24px] shrink-0 pointer-events-none" />
-                </span>
-                <span
-                  className="text-[10.5px] leading-none font-medium truncate max-w-full px-0.5 pointer-events-none"
-                  style={{
-                    color:
-                      moreNavOpen || activeTab === 'settings' || activeTab === 'streaming'
-                        ? '#ffffff'
-                        : 'rgba(255,255,255,0.78)',
-                    textShadow: '0 1px 4px rgba(0,0,0,0.85)',
-                  }}
-                >
-                  Más
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setMoreNavOpen(false);
-                  switchMainTab('home');
+                className="shrink-0 flex flex-col items-center justify-center gap-0.5 p-1.5 rounded-full bg-transparent backdrop-blur-none border-[1.5px] shadow-none transition-transform active:scale-95 touch-manipulation"
+                style={{
+                  backgroundColor: 'transparent',
+                  borderColor: accentColor,
+                  boxShadow: 'none',
                 }}
-                aria-label="Melodic"
-                className={`${
-                  displaySettings.slimNavBar ? 'min-h-[46px]' : 'min-h-[56px]'
-                } w-full min-w-0 px-0.5 flex flex-col items-center justify-center gap-0.5 transition-transform active:scale-95 touch-manipulation`}
               >
-                <span className="melodic-vinyl-badge w-8 h-8 pointer-events-none">
+                <span className="melodic-vinyl-badge w-11 h-11 !p-[2px] pointer-events-none">
                   <span className="melodic-vinyl-ring" aria-hidden="true" />
                   <span className="melodic-vinyl-inner flex items-center justify-center">
-                    <MelodicBrandMark className="w-full h-full rounded-full pointer-events-none" />
+                    <MelodicBrandMark className="w-full h-full rounded-full object-cover pointer-events-none" />
                   </span>
                 </span>
-                <span
-                  className="font-display text-[10.5px] leading-none font-bold tracking-tight truncate max-w-full px-0.5 pointer-events-none"
-                  style={{
-                    color: '#ffffff',
-                    textShadow: '0 1px 4px rgba(0,0,0,0.85)',
-                  }}
-                >
-                  Melodic
-                </span>
               </button>
-            </nav>
+            </div>
           </div>
         </div>
       </div>
@@ -10028,8 +10222,48 @@ export default function App() {
                 }
               : null);
           const meta = resolvedTrack || coverZoom.track || null;
+          const isCurrentZoom = Boolean(resolvedTrack && currentTrack && resolvedTrack.id === currentTrack.id);
+          const probedZoomSpecs: AudioStreamSpecs | undefined = resolvedTrack
+            ? isCurrentZoom &&
+              (currentAudioSpecs.codec ||
+                currentAudioSpecs.bitrateKbps ||
+                currentAudioSpecs.sampleRateHz ||
+                currentAudioSpecs.contentLength)
+              ? currentAudioSpecs
+              : coverZoomSpecsMap[resolvedTrack.id]
+            : undefined;
+          const specTrack: Track | null = resolvedTrack
+            ? resolvedTrack
+            : meta
+            ? {
+                id: meta.id || `cover_${coverZoom.title}`,
+                title: meta.title || coverZoom.title,
+                artist: meta.artist || coverZoom.artist || '',
+                platform: meta.platform || 'youtube',
+                duration: typeof meta.duration === 'number' ? meta.duration : 0,
+                src: meta.src || '',
+                ...meta,
+              }
+            : null;
+          const zoomSpecs = specTrack
+            ? resolveTrackCodecSpecs(
+                specTrack,
+                specTrack.duration || 0,
+                isCurrentZoom ? currentCodec || specTrack.codec : specTrack.codec,
+                probedZoomSpecs
+              )
+            : null;
+          const isProbingZoom = Boolean(resolvedTrack?.id && coverZoomProbingId === resolvedTrack.id);
           const isLiked = resolvedTrack ? likedTrackIds.has(resolvedTrack.id) : false;
           const isOffline = resolvedTrack ? offlineDownloads.some((d) => d.id === resolvedTrack.id) : false;
+          const ytVideoId = resolvedTrack
+            ? extractYouTubeId(resolvedTrack.youtubeId || resolvedTrack.src)
+            : null;
+          const shareableUrl = ytVideoId
+            ? `https://www.youtube.com/watch?v=${ytVideoId}`
+            : /^https?:\/\//i.test(resolvedTrack?.src || '')
+            ? resolvedTrack!.src
+            : '';
           const durationLabel =
             typeof meta?.duration === 'number'
               ? meta.duration > 0
@@ -10047,44 +10281,59 @@ export default function App() {
                 : 'Local file'
               : meta.platform.toUpperCase()
             : 'Melodic';
-          const formatLabel = meta?.codec || meta?.mime || (meta?.platform === 'local' ? 'Audio' : 'Stream');
-          const sizeLabel =
-            typeof meta?.fileSize === 'number' && meta.fileSize > 0
-              ? `${(meta.fileSize / (1024 * 1024)).toFixed(1)} MB`
-              : '';
           const characteristics: Array<{ label: string; value: string }> = [
-            { label: es ? 'Álbum' : 'Album', value: meta?.album || (es ? 'Sencillo' : 'Single') },
+            { label: es ? 'Códec' : 'Codec', value: zoomSpecs?.codecName || '—' },
+            { label: es ? 'Formato' : 'Format', value: zoomSpecs?.containerFormat || '—' },
+            {
+              label: es ? 'Bits / Bitrate' : 'Bits / Bitrate',
+              value: zoomSpecs?.bitsBitrateLabel || '—',
+            },
+            {
+              label: es ? 'Frecuencia' : 'Sample rate',
+              value: zoomSpecs?.sampleRateLabel || '—',
+            },
+            {
+              label: es ? 'Tamaño' : 'Size',
+              value: zoomSpecs?.fileSizeLabel || '—',
+            },
             { label: es ? 'Duración' : 'Duration', value: durationLabel },
             { label: es ? 'Fuente' : 'Source', value: platformLabel },
-            { label: es ? 'Formato' : 'Format', value: formatLabel },
+            { label: es ? 'Álbum' : 'Album', value: meta?.album || (es ? 'Sencillo' : 'Single') },
             ...(meta?.genre ? [{ label: es ? 'Género' : 'Genre', value: meta.genre }] : []),
             ...(meta?.year ? [{ label: es ? 'Año' : 'Year', value: meta.year }] : []),
-            ...(sizeLabel ? [{ label: es ? 'Tamaño' : 'Size', value: sizeLabel }] : []),
             ...(meta?.folder ? [{ label: es ? 'Carpeta' : 'Folder', value: meta.folder }] : []),
             ...(meta?.bpm ? [{ label: 'BPM', value: meta.bpm }] : []),
+            ...(probedZoomSpecs?.itag
+              ? [{ label: 'Stream itag', value: `#${probedZoomSpecs.itag}` }]
+              : []),
           ];
 
           return createPortal(
             <div
               role="dialog"
               aria-label={coverZoom.title}
-              className="fixed inset-0 z-[95] bg-black/85 backdrop-blur-md flex items-end sm:items-center justify-center p-3 sm:p-6"
+              className="fixed inset-0 z-[95] bg-black/72 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-6"
               onClick={() => setCoverZoom(null)}
             >
               <div
                 onClick={(e) => e.stopPropagation()}
-                className="w-full max-w-md max-h-[88vh] overflow-y-auto rounded-3xl bg-[#121216] border border-white/15 p-5 shadow-2xl space-y-4"
+                className="w-full max-w-md max-h-[90vh] overflow-y-auto no-scrollbar rounded-t-[28px] sm:rounded-[28px] bg-[#141418]/96 backdrop-blur-2xl border-t sm:border border-white/12 px-5 pt-2.5 pb-[max(1.5rem,calc(var(--safe-bottom)+1rem))] shadow-[0_-12px_48px_rgba(0,0,0,0.68)] space-y-4"
               >
+                {/* Native Android Material 3 drag handle */}
+                <div className="flex justify-center pt-0.5 pb-1" aria-hidden="true">
+                  <span className="w-10 h-1 rounded-full bg-white/25" />
+                </div>
+
                 <div className="flex items-center justify-between gap-3">
                   <div className="min-w-0">
                     <p className="text-[11px] uppercase tracking-wider text-zinc-400 font-semibold">
-                      {es ? 'Carátula y detalles' : 'Cover & details'}
+                      {es ? 'Carátula y más opciones' : 'Cover & more options'}
                     </p>
                   </div>
                   <button
                     type="button"
                     onClick={() => setCoverZoom(null)}
-                    className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 text-zinc-200 flex items-center justify-center shrink-0 transition-colors"
+                    className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 active:scale-95 text-zinc-200 flex items-center justify-center shrink-0 transition-all"
                     aria-label={es ? 'Cerrar' : 'Close'}
                   >
                     <X className="w-4 h-4" />
@@ -10093,14 +10342,17 @@ export default function App() {
 
                 <div className="flex flex-col items-center text-center gap-3">
                   {coverZoom.src ? (
-                    <img
-                      src={coverZoom.src}
-                      alt={coverZoom.title}
-                      referrerPolicy="no-referrer"
-                      className="w-56 h-56 sm:w-64 sm:h-64 rounded-2xl object-cover shadow-2xl border border-white/10 bg-zinc-900"
-                    />
+                    <div className="w-56 h-56 sm:w-64 sm:h-64 rounded-[22px] overflow-hidden shadow-2xl border border-white/12 bg-zinc-900">
+                      <img
+                        src={coverZoom.src}
+                        alt={coverZoom.title}
+                        referrerPolicy="no-referrer"
+                        draggable={false}
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
                   ) : (
-                    <div className="w-52 h-52 rounded-2xl bg-gradient-to-br from-zinc-800 via-zinc-900 to-black border border-white/10 flex items-center justify-center shadow-2xl">
+                    <div className="w-52 h-52 rounded-[22px] bg-gradient-to-br from-zinc-800 via-zinc-900 to-black border border-white/10 flex items-center justify-center shadow-2xl">
                       <Disc3 className="w-20 h-20 text-zinc-500" />
                     </div>
                   )}
@@ -10114,188 +10366,374 @@ export default function App() {
                       {[platformLabel, meta?.album, meta?.year].filter(Boolean).join(' · ')}
                     </p>
                   </div>
+
+                  {zoomSpecs && (
+                    <CodecFormatBadge
+                      specs={zoomSpecs}
+                      accentColor={accentColor}
+                      isPlaying={Boolean(isPlaying && isCurrentZoom)}
+                      es={es}
+                      comfortable
+                      className="w-full justify-center"
+                    />
+                  )}
                 </div>
 
                 <div className="space-y-2">
-                  <p className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
-                    {es ? 'Características' : 'Characteristics'}
-                  </p>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                      {es ? 'Características de audio y archivo' : 'Audio & file characteristics'}
+                    </p>
+                    {isProbingZoom && (
+                      <span className="inline-flex items-center gap-1 text-[10px] text-zinc-400">
+                        <Loader2 className="w-3 h-3 animate-spin" style={{ color: accentColor }} />
+                        <span>{es ? 'Midiendo...' : 'Probing...'}</span>
+                      </span>
+                    )}
+                  </div>
                   <div className="grid grid-cols-2 gap-2">
                     {characteristics.map((item) => (
                       <div
                         key={item.label}
-                        className="rounded-2xl bg-white/[0.04] border border-white/[0.07] px-3 py-2 min-w-0"
+                        className="rounded-2xl bg-white/[0.05] border border-white/[0.08] px-3 py-2 min-w-0"
                       >
                         <p className="text-[10px] uppercase tracking-wider text-zinc-500">{item.label}</p>
-                        <p className="text-xs font-semibold text-white truncate mt-0.5">{item.value}</p>
+                        <p className="text-xs font-semibold text-white font-mono-tabular truncate mt-0.5">
+                          {item.value}
+                        </p>
                       </div>
                     ))}
                   </div>
                 </div>
 
-                {resolvedTrack && (
-                  <div className="space-y-2">
-                    <p className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
-                      {es ? 'Opciones' : 'Options'}
-                    </p>
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          startPlaybackQueue([resolvedTrack], 0);
-                          setCoverZoom(null);
-                        }}
-                        className="min-h-[42px] px-3 rounded-2xl text-black font-semibold text-xs flex items-center justify-center gap-2 transition-transform active:scale-[0.98]"
-                        style={{ backgroundColor: accentColor }}
-                      >
-                        <Play className="w-4 h-4 fill-current" />
-                        <span>{es ? 'Reproducir' : 'Play'}</span>
-                      </button>
+                <div className="space-y-2">
+                  <p className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                    {es ? 'Todas las opciones' : 'All options'}
+                  </p>
+                  {resolvedTrack ? (
+                    <>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            startPlaybackQueue([resolvedTrack], 0);
+                            setCoverZoom(null);
+                          }}
+                          className="min-h-[44px] px-3 rounded-2xl text-black font-semibold text-xs flex items-center justify-center gap-2 transition-transform active:scale-[0.98]"
+                          style={{ backgroundColor: accentColor }}
+                        >
+                          <Play className="w-4 h-4 fill-current" />
+                          <span>{es ? 'Reproducir' : 'Play'}</span>
+                        </button>
 
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setQueue((prev) => {
-                            const next = [...prev];
-                            next.splice(Math.max(0, currentIndex + 1), 0, resolvedTrack);
-                            return next;
-                          });
-                          if (isShuffle) {
-                            setShuffledQueue((prev) => {
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setQueue((prev) => {
                               const next = [...prev];
                               next.splice(Math.max(0, currentIndex + 1), 0, resolvedTrack);
                               return next;
                             });
-                          }
-                          showToast(translate(lang, 'playNextToast'));
-                          setCoverZoom(null);
-                        }}
-                        className="min-h-[42px] px-3 rounded-2xl bg-white/[0.08] hover:bg-white/[0.14] text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
-                      >
-                        <ListEnd className="w-4 h-4" />
-                        <span className="truncate">{translate(lang, 'playNext')}</span>
-                      </button>
+                            if (isShuffle) {
+                              setShuffledQueue((prev) => {
+                                const next = [...prev];
+                                next.splice(Math.max(0, currentIndex + 1), 0, resolvedTrack);
+                                return next;
+                              });
+                            }
+                            showToast(translate(lang, 'playNextToast'));
+                            setCoverZoom(null);
+                          }}
+                          className="min-h-[44px] px-3 rounded-2xl bg-white/[0.08] hover:bg-white/[0.14] active:scale-[0.98] text-white text-xs font-semibold flex items-center justify-center gap-2 transition-all"
+                        >
+                          <ListEnd className="w-4 h-4" />
+                          <span className="truncate">{translate(lang, 'playNext')}</span>
+                        </button>
 
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setQueue((prev) => [...prev, resolvedTrack]);
-                          if (isShuffle) setShuffledQueue((prev) => [...prev, resolvedTrack]);
-                          showToast(translate(lang, 'addedQueue'));
-                          setCoverZoom(null);
-                        }}
-                        className="min-h-[42px] px-3 rounded-2xl bg-white/[0.07] hover:bg-white/[0.12] text-zinc-100 text-xs font-medium flex items-center justify-center gap-2 transition-colors"
-                      >
-                        <ListPlus className="w-4 h-4" />
-                        <span className="truncate">{es ? 'Añadir a la cola' : 'Add to queue'}</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => toggleLike(resolvedTrack)}
-                        className="min-h-[42px] px-3 rounded-2xl bg-white/[0.07] hover:bg-white/[0.12] text-zinc-100 text-xs font-medium flex items-center justify-center gap-2 transition-colors"
-                      >
-                        <LikeStarsIcon
-                          className="w-4 h-4"
-                          filled={isLiked}
-                          style={isLiked ? { color: accentColor } : undefined}
-                        />
-                        <span className="truncate">
-                          {isLiked ? (es ? 'En favoritos' : 'Favorited') : translate(lang, 'favorites')}
-                        </span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void startTrackRadio(resolvedTrack);
-                          setCoverZoom(null);
-                        }}
-                        className="min-h-[42px] px-3 rounded-2xl bg-white/[0.07] hover:bg-white/[0.12] text-zinc-100 text-xs font-medium flex items-center justify-center gap-2 transition-colors"
-                      >
-                        <Radio className="w-4 h-4" />
-                        <span className="truncate">{translate(lang, 'startRadio')}</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPendingTrackForPlaylist(resolvedTrack);
-                          setCoverZoom(null);
-                          setActiveSheet('playlistModal');
-                        }}
-                        className="min-h-[42px] px-3 rounded-2xl bg-white/[0.07] hover:bg-white/[0.12] text-zinc-100 text-xs font-medium flex items-center justify-center gap-2 transition-colors"
-                      >
-                        <Plus className="w-4 h-4" />
-                        <span className="truncate">{es ? 'Añadir a playlist' : 'Add to playlist'}</span>
-                      </button>
-
-                      {resolvedTrack.artist && (
                         <button
                           type="button"
                           onClick={() => {
+                            setQueue((prev) => [...prev, resolvedTrack]);
+                            if (isShuffle) setShuffledQueue((prev) => [...prev, resolvedTrack]);
+                            showToast(translate(lang, 'addedQueue'));
                             setCoverZoom(null);
-                            openArtistProfile(resolvedTrack.artist);
                           }}
-                          className="min-h-[42px] px-3 rounded-2xl bg-white/[0.07] hover:bg-white/[0.12] text-zinc-100 text-xs font-medium flex items-center justify-center gap-2 transition-colors"
+                          className="min-h-[44px] px-3 rounded-2xl bg-white/[0.07] hover:bg-white/[0.12] active:scale-[0.98] text-zinc-100 text-xs font-medium flex items-center justify-center gap-2 transition-all"
+                        >
+                          <ListPlus className="w-4 h-4" />
+                          <span className="truncate">{es ? 'Añadir a la cola' : 'Add to queue'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => toggleLike(resolvedTrack)}
+                          className="min-h-[44px] px-3 rounded-2xl bg-white/[0.07] hover:bg-white/[0.12] active:scale-[0.98] text-zinc-100 text-xs font-medium flex items-center justify-center gap-2 transition-all"
+                        >
+                          <LikeStarsIcon
+                            className="w-4 h-4"
+                            filled={isLiked}
+                            style={isLiked ? { color: accentColor } : undefined}
+                          />
+                          <span className="truncate">
+                            {isLiked ? (es ? 'En favoritos' : 'Favorited') : translate(lang, 'favorites')}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void startTrackRadio(resolvedTrack);
+                            setCoverZoom(null);
+                          }}
+                          className="min-h-[44px] px-3 rounded-2xl bg-white/[0.07] hover:bg-white/[0.12] active:scale-[0.98] text-zinc-100 text-xs font-medium flex items-center justify-center gap-2 transition-all"
+                        >
+                          <Radio className="w-4 h-4" />
+                          <span className="truncate">{translate(lang, 'startRadio')}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPendingTrackForPlaylist(resolvedTrack);
+                            setCoverZoom(null);
+                            setActiveSheet('playlistModal');
+                          }}
+                          className="min-h-[44px] px-3 rounded-2xl bg-white/[0.07] hover:bg-white/[0.12] active:scale-[0.98] text-zinc-100 text-xs font-medium flex items-center justify-center gap-2 transition-all"
+                        >
+                          <Plus className="w-4 h-4" />
+                          <span className="truncate">{es ? 'Añadir a playlist' : 'Add to playlist'}</span>
+                        </button>
+
+                        {(resolvedTrack.artist || coverZoom.artist) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const artistName = resolvedTrack.artist || coverZoom.artist;
+                              setCoverZoom(null);
+                              openArtistProfile(artistName);
+                            }}
+                            className="min-h-[44px] px-3 rounded-2xl bg-white/[0.07] hover:bg-white/[0.12] active:scale-[0.98] text-zinc-100 text-xs font-medium flex items-center justify-center gap-2 transition-all"
+                          >
+                            <User className="w-4 h-4" />
+                            <span className="truncate">{es ? 'Ir al artista' : 'Go to artist'}</span>
+                          </button>
+                        )}
+
+                        {resolvedTrack.album && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCoverZoom(null);
+                              openAlbumProfile(resolvedTrack.album!, resolvedTrack);
+                            }}
+                            className="min-h-[44px] px-3 rounded-2xl bg-white/[0.07] hover:bg-white/[0.12] active:scale-[0.98] text-zinc-100 text-xs font-medium flex items-center justify-center gap-2 transition-all"
+                          >
+                            <Disc3 className="w-4 h-4" />
+                            <span className="truncate">{es ? 'Ver álbum' : 'View album'}</span>
+                          </button>
+                        )}
+
+                        {resolvedTrack.folder && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const folderName = resolvedTrack.folder!;
+                              setCoverZoom(null);
+                              openCollectionDetail({
+                                kind: 'folder',
+                                title: folderName,
+                                tracks: allTracks.filter(
+                                  (t) =>
+                                    (t.folder || '').trim().toLowerCase() === folderName.trim().toLowerCase()
+                                ),
+                              });
+                            }}
+                            className="min-h-[44px] px-3 rounded-2xl bg-white/[0.07] hover:bg-white/[0.12] active:scale-[0.98] text-zinc-100 text-xs font-medium flex items-center justify-center gap-2 transition-all"
+                          >
+                            <Folder className="w-4 h-4" />
+                            <span className="truncate">{es ? 'Ir a carpeta' : 'Open folder'}</span>
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          disabled={coverZoomLyricoBusy}
+                          onClick={async () => {
+                            setCoverZoomLyricoBusy(true);
+                            try {
+                              const res = await autoMatchTrackWithLyrico(resolvedTrack, {
+                                forceCover: true,
+                                forceLyrics: true,
+                              });
+                              if (res.coverUrl) {
+                                patchTrackEverywhere(resolvedTrack.id, { cover: res.coverUrl });
+                                setCoverZoom((prev) => (prev ? { ...prev, src: res.coverUrl } : prev));
+                              }
+                              showToast(
+                                res.coverUpdated || res.lyricsUpdated
+                                  ? es
+                                    ? 'Lyrico: Carátula y letra sincronizadas'
+                                    : 'Lyrico: Cover & lyrics synced'
+                                  : es
+                                  ? 'Lyrico: Sin cambios nuevos'
+                                  : 'Lyrico: No new updates'
+                              );
+                            } catch {
+                              showToast(es ? 'Lyrico: No se pudo sincronizar' : 'Lyrico: Sync error');
+                            } finally {
+                              setCoverZoomLyricoBusy(false);
+                            }
+                          }}
+                          className="min-h-[44px] px-3 rounded-2xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/25 active:scale-[0.98] text-emerald-300 text-xs font-semibold flex items-center justify-center gap-2 transition-all disabled:opacity-50"
+                        >
+                          <LyricoIcon className={`w-4 h-4 ${coverZoomLyricoBusy ? 'animate-spin' : ''}`} />
+                          <span className="truncate">Lyrico</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setContextTrack(resolvedTrack);
+                            setCoverZoom(null);
+                            setActiveSheet('editTrack');
+                          }}
+                          className="min-h-[44px] px-3 rounded-2xl bg-white/[0.07] hover:bg-white/[0.12] active:scale-[0.98] text-zinc-100 text-xs font-medium flex items-center justify-center gap-2 transition-all"
+                        >
+                          <Pencil className="w-4 h-4" />
+                          <span className="truncate">{es ? 'Editar carátula/tags' : 'Edit cover/tags'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void handleSaveOfflineTrack(resolvedTrack);
+                          }}
+                          className="min-h-[44px] px-3 rounded-2xl bg-white/[0.07] hover:bg-white/[0.12] active:scale-[0.98] text-zinc-100 text-xs font-medium flex items-center justify-center gap-2 transition-all"
+                        >
+                          <Download className="w-4 h-4" />
+                          <span className="truncate">
+                            {isOffline ? (es ? 'Sin conexión' : 'Saved') : translate(lang, 'download')}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void shareTrackSafely(resolvedTrack);
+                          }}
+                          className="min-h-[44px] px-3 rounded-2xl bg-white/[0.07] hover:bg-white/[0.12] active:scale-[0.98] text-zinc-100 text-xs font-medium flex items-center justify-center gap-2 transition-all"
+                        >
+                          <Share2 className="w-4 h-4" />
+                          <span className="truncate">{translate(lang, 'share')}</span>
+                        </button>
+
+                        {ytVideoId && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void openYouTubeVideo(ytVideoId).catch(() => {
+                                showToast(es ? 'No se pudo abrir YouTube' : 'Could not open YouTube');
+                              });
+                            }}
+                            className="min-h-[44px] px-3 rounded-2xl bg-white/[0.07] hover:bg-white/[0.12] active:scale-[0.98] text-zinc-100 text-xs font-medium flex items-center justify-center gap-2 transition-all"
+                          >
+                            <ExternalLink className="w-4 h-4" />
+                            <span className="truncate">{es ? 'Abrir YouTube' : 'Open YouTube'}</span>
+                          </button>
+                        )}
+
+                        {shareableUrl && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void navigator.clipboard?.writeText(shareableUrl);
+                              showToast(es ? 'Enlace copiado' : 'Link copied');
+                            }}
+                            className="min-h-[44px] px-3 rounded-2xl bg-white/[0.07] hover:bg-white/[0.12] active:scale-[0.98] text-zinc-100 text-xs font-medium flex items-center justify-center gap-2 transition-all"
+                          >
+                            <Copy className="w-4 h-4" />
+                            <span className="truncate">{es ? 'Copiar enlace' : 'Copy link'}</span>
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleDislikeAndRemoveTrack(resolvedTrack);
+                            setCoverZoom(null);
+                          }}
+                          className="min-h-[44px] px-3 rounded-2xl bg-rose-500/12 hover:bg-rose-500/20 border border-rose-500/20 active:scale-[0.98] text-rose-300 text-xs font-medium flex items-center justify-center gap-2 transition-all"
+                        >
+                          <EyeOff className="w-4 h-4" />
+                          <span className="truncate">{es ? 'Ocultar' : 'Hide track'}</span>
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setContextTrack(resolvedTrack);
+                          setCoverZoom(null);
+                          setActiveSheet('trackContext');
+                        }}
+                        className="w-full min-h-[44px] px-4 rounded-2xl bg-white/[0.06] hover:bg-white/[0.12] active:scale-[0.98] border border-white/10 text-zinc-100 text-xs font-semibold flex items-center justify-center gap-2 transition-all"
+                      >
+                        <MoreVertical className="w-4 h-4" />
+                        <span>{es ? 'Abrir menú completo de la pista' : 'Open full track menu'}</span>
+                      </button>
+                    </>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-2">
+                      {(meta?.artist || coverZoom.artist) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const targetArtist = meta?.artist || coverZoom.artist;
+                            setCoverZoom(null);
+                            openArtistProfile(targetArtist);
+                          }}
+                          className="min-h-[44px] px-3 rounded-2xl bg-white/[0.08] hover:bg-white/[0.14] active:scale-[0.98] text-white text-xs font-semibold flex items-center justify-center gap-2 transition-all"
                         >
                           <User className="w-4 h-4" />
                           <span className="truncate">{es ? 'Ir al artista' : 'Go to artist'}</span>
                         </button>
                       )}
-
-                      {resolvedTrack.album && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const targetAlbum = meta?.album || coverZoom.title;
+                          setCoverZoom(null);
+                          openAlbumProfile(targetAlbum);
+                        }}
+                        className="min-h-[44px] px-3 rounded-2xl bg-white/[0.08] hover:bg-white/[0.14] active:scale-[0.98] text-white text-xs font-semibold flex items-center justify-center gap-2 transition-all"
+                      >
+                        <Disc3 className="w-4 h-4" />
+                        <span className="truncate">{es ? 'Ver álbum' : 'View album'}</span>
+                      </button>
+                      {coverZoom.src && (
                         <button
                           type="button"
                           onClick={() => {
-                            setCoverZoom(null);
-                            openAlbumProfile(resolvedTrack.album!, resolvedTrack);
+                            void navigator.clipboard?.writeText(coverZoom.src!);
+                            showToast(es ? 'Enlace de carátula copiado' : 'Cover link copied');
                           }}
-                          className="min-h-[42px] px-3 rounded-2xl bg-white/[0.07] hover:bg-white/[0.12] text-zinc-100 text-xs font-medium flex items-center justify-center gap-2 transition-colors"
+                          className="min-h-[44px] px-3 rounded-2xl bg-white/[0.07] hover:bg-white/[0.12] active:scale-[0.98] text-zinc-100 text-xs font-medium flex items-center justify-center gap-2 transition-all"
                         >
-                          <Disc3 className="w-4 h-4" />
-                          <span className="truncate">{es ? 'Ver álbum' : 'View album'}</span>
+                          <Copy className="w-4 h-4" />
+                          <span className="truncate">{es ? 'Copiar URL carátula' : 'Copy cover URL'}</span>
                         </button>
                       )}
-
                       <button
                         type="button"
-                        onClick={() => {
-                          void handleSaveOfflineTrack(resolvedTrack);
-                        }}
-                        className="min-h-[42px] px-3 rounded-2xl bg-white/[0.07] hover:bg-white/[0.12] text-zinc-100 text-xs font-medium flex items-center justify-center gap-2 transition-colors"
+                        onClick={() => setCoverZoom(null)}
+                        className="min-h-[44px] px-4 rounded-2xl bg-white/[0.06] hover:bg-white/[0.12] active:scale-[0.98] border border-white/10 text-zinc-100 text-xs font-semibold flex items-center justify-center gap-2 transition-all"
                       >
-                        <Download className="w-4 h-4" />
-                        <span className="truncate">
-                          {isOffline ? (es ? 'Sin conexión' : 'Saved') : translate(lang, 'download')}
-                        </span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void shareTrackSafely(resolvedTrack);
-                        }}
-                        className="min-h-[42px] px-3 rounded-2xl bg-white/[0.07] hover:bg-white/[0.12] text-zinc-100 text-xs font-medium flex items-center justify-center gap-2 transition-colors"
-                      >
-                        <Share2 className="w-4 h-4" />
-                        <span className="truncate">{translate(lang, 'share')}</span>
+                        <X className="w-4 h-4" />
+                        <span>{es ? 'Cerrar opciones' : 'Close options'}</span>
                       </button>
                     </div>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setContextTrack(resolvedTrack);
-                        setCoverZoom(null);
-                        setActiveSheet('trackContext');
-                      }}
-                      className="w-full min-h-[40px] px-4 rounded-2xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-zinc-200 text-xs font-semibold transition-colors"
-                    >
-                      {es ? 'Más opciones y editar etiquetas' : 'More options & edit tags'}
-                    </button>
-                  </div>
-                )}
+                  )}
+                </div>
               </div>
             </div>,
             document.body
@@ -10366,6 +10804,17 @@ export default function App() {
         onPlayQueue={(tracks, index) => {
           startPlaybackQueue(tracks, index);
         }}
+        onAddTracksToQueue={(tracks) => {
+          const playable = tracks.filter((tr) => !isUnavailableTrack(tr, unavailableVideoIds));
+          if (!playable.length) return;
+          setQueue((prev) => [...prev, ...playable]);
+          if (isShuffle) setShuffledQueue((prev) => [...prev, ...playable]);
+          showToast(
+            resolveLanguage(lang) === 'es'
+              ? `${playable.length} añadida${playable.length === 1 ? '' : 's'} a la cola`
+              : `${playable.length} added to queue`
+          );
+        }}
         onOpenContext={(t) => {
           setContextTrack(t);
           setActiveSheet('trackContext');
@@ -10379,6 +10828,7 @@ export default function App() {
               : `Playlist saved (${tracks.length} tracks)`
           );
         }}
+        onSelectChannel={(nextCh) => setOpenYtChannel(nextCh)}
         onToast={showToast}
         onClose={() => setOpenYtChannel(null)}
       />
@@ -10393,6 +10843,17 @@ export default function App() {
         onToggleSubscribe={(item) => toggleSubscription(item)}
         onPlayQueue={(tracks, index) => {
           startPlaybackQueue(tracks, index);
+        }}
+        onAddTracksToQueue={(tracks) => {
+          const playable = tracks.filter((tr) => !isUnavailableTrack(tr, unavailableVideoIds));
+          if (!playable.length) return;
+          setQueue((prev) => [...prev, ...playable]);
+          if (isShuffle) setShuffledQueue((prev) => [...prev, ...playable]);
+          showToast(
+            resolveLanguage(lang) === 'es'
+              ? `${playable.length} añadida${playable.length === 1 ? '' : 's'} a la cola`
+              : `${playable.length} added to queue`
+          );
         }}
         onOpenContext={(t) => {
           setContextTrack(t);
@@ -10413,6 +10874,30 @@ export default function App() {
 
       {/* PWA Install Banner */}
       <PWAInstallBanner es={resolveLanguage(lang) === 'es'} accentColor={accentColor} />
+
+      {/* Full-Screen Edge-to-Edge Transparent Melodic Vinyl Burst on Like */}
+      {likeCenterBurstKey > 0 &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            key={likeCenterBurstKey}
+            className="fixed inset-0 z-[155] overflow-hidden pointer-events-none flex items-center justify-center bg-transparent"
+            aria-hidden="true"
+          >
+            <div className="absolute w-[112vmax] h-[112vmax] rounded-full melodic-like-starburst pointer-events-none" />
+            <div className="absolute w-[104vmax] h-[104vmax] rounded-full melodic-like-ring-wave pointer-events-none" />
+            <div className="absolute w-[104vmax] h-[104vmax] rounded-full melodic-like-ring-wave-delayed pointer-events-none" />
+            <div className="absolute w-[104vmax] h-[104vmax] rounded-full melodic-like-ring-wave-outer pointer-events-none" />
+            <div className="relative melodic-like-center-burst flex items-center justify-center bg-transparent w-[min(98vw,98vh)] h-[min(98vw,98vh)] rounded-full pointer-events-none">
+              <MelodicBrandMark
+                variant="hd"
+                removeBlackBg
+                className="w-full h-full rounded-full object-contain mix-blend-screen pointer-events-none"
+              />
+            </div>
+          </div>,
+          document.body
+        )}
 
       {/* Toast Notification */}
       {toastMsg &&

@@ -1,4 +1,5 @@
 import React from 'react';
+import { MelodicBrandMark } from './MelodicBrandMark';
 
 export interface LikeStarsIconProps {
   className?: string;
@@ -7,36 +8,30 @@ export interface LikeStarsIconProps {
   strokeWidth?: number;
 }
 
-/**
- * Stars-mode Like / Favorites emblem: primary 5-point star flanked by two crisp 4-point companion stars.
- * Supports both explicit `filled` prop and Tailwind `fill-current` utility class.
- */
 export const LikeStarsIcon: React.FC<LikeStarsIconProps> = ({
-  className = 'w-5 h-5',
+  className = 'w-4 h-4',
   style,
-  filled,
-  strokeWidth = 1.85,
 }) => {
-  const isFilled = Boolean(filled || className.includes('fill-current'));
-
   return (
-    <svg
-      viewBox="0 0 24 24"
-      fill={isFilled ? 'currentColor' : 'none'}
-      stroke="currentColor"
-      strokeWidth={strokeWidth}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      className={className}
-      style={style}
+    <span
+      className={`melodic-vinyl-badge !p-[1.5px] shrink-0 ${className}`}
+      style={{
+        background: 'transparent',
+        boxShadow: 'none',
+        filter: 'none',
+        animation: 'none',
+        ...style,
+      }}
       aria-hidden="true"
     >
-      {/* Primary 5-point star */}
-      <path d="M10.2 6.8l2.15 4.35 4.8.7-3.48 3.39.82 4.78-4.29-2.26-4.29 2.26.82-4.78-3.48-3.39 4.8-.7 2.15-4.35Z" />
-      {/* Top-right companion star */}
-      <path d="M18.6 2.5c.26 1.7 1.15 2.58 2.85 2.85-1.7.27-2.59 1.15-2.85 2.85-.26-1.7-1.15-2.58-2.85-2.85 1.7-.27 2.59-1.15 2.85-2.85Z" />
-      {/* Top-left accent star */}
-      <path d="M4.8 2.9c.18 1.12.75 1.7 1.87 1.88-1.12.18-1.69.76-1.87 1.88-.18-1.12-.75-1.7-1.87-1.88 1.12-.18 1.69-.76 1.87-1.88Z" />
-    </svg>
+      <span
+        className="melodic-vinyl-ring melodic-vinyl-ring-static"
+        style={{ animation: 'none' }}
+        aria-hidden="true"
+      />
+      <span className="melodic-vinyl-inner flex items-center justify-center">
+        <MelodicBrandMark className="w-full h-full rounded-full pointer-events-none" />
+      </span>
+    </span>
   );
 };

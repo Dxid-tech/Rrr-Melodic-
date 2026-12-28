@@ -4,21 +4,32 @@ import {
   BadgeCheck,
   Bell,
   BellRing,
+  CheckSquare,
+  ChevronRight,
   Disc3,
   ListMusic,
   Loader2,
   MoreVertical,
+  Music2,
   Play,
   Plus,
   Radio,
   Shuffle,
+  Square,
   User,
   Users,
   X,
 } from 'lucide-react';
 import { CoverArt } from './CoverArt';
+import { ProfileIndexationBar, type ProfileIndexMode } from './ProfileIndexationBar';
 import { formatTime } from '../lib/importers';
 import { safeApiFetchJson } from '../lib/directResolver';
+import {
+  appendPipedParam,
+  fetchPipedArtistDirect,
+  fetchPipedPlaylistDirect,
+  getPipedHeaders,
+} from '../lib/pipedClient';
 import { createTapAndLongPressHandlers } from '../lib/touchGuard';
 import { resolveLanguage } from '../i18n';
 import type {
@@ -45,6 +56,7 @@ interface ArtistFocusViewProps {
   subscribedIds: Set<string>;
   onToggleSubscribe: (item: RemoteCollection) => void;
   onPlayQueue: (tracks: Track[], index: number) => void;
+  onAddTracksToQueue?: (tracks: Track[]) => void;
   onOpenContext: (track: Track) => void;
   onStartRadio: (track: Track) => void;
   onSaveAsPlaylist?: (name: string, desc: string, tracks: Track[]) => void;
@@ -69,6 +81,7 @@ export const ArtistFocusView: React.FC<ArtistFocusViewProps> = ({
   subscribedIds,
   onToggleSubscribe,
   onPlayQueue,
+  onAddTracksToQueue,
   onOpenContext,
   onStartRadio,
   onSaveAsPlaylist,
@@ -84,6 +97,12 @@ export const ArtistFocusView: React.FC<ArtistFocusViewProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [bioExpanded, setBioExpanded] = useState(false);
   const [inlineCollection, setInlineCollection] = useState<InlineCollectionState | null>(null);
+  const [indexActive, setIndexActive] = useState(false);
+  const [indexMode, setIndexMode] = useState<ProfileIndexMode>('auto');
+  const [indexedIds, setIndexedIds] = useState<Set<string>>(() => new Set());
+  const [extraIndexedTracks, setExtraIndexedTracks] = useState<Track[]>([]);
+  const [autoIndexingBusy, setAutoIndexingBusy] = useState(false);
+  const autoIndexCancelRef = useRef(false);
 
   // Swipe gesture state (GPU translate3d tracking)
   const pagerRef = useRef<HTMLDivElement | null>(null);
@@ -102,6 +121,12 @@ export const ArtistFocusView: React.FC<ArtistFocusViewProps> = ({
 
   // Sync stack whenever caller opens a new artist
   useEffect(() => {
+    autoIndexCancelRef.current = true;
+    setIndexActive(false);
+    setIndexMode('auto');
+    setIndexedIds(new Set());
+    setExtraIndexedTracks([]);
+    setAutoIndexingBusy(false);
     if (!artist) {
       setStack([]);
       setData(null);
@@ -136,33 +161,62 @@ export const ArtistFocusView: React.FC<ArtistFocusViewProps> = ({
       params.set('q', currentSeed.title);
     }
 
-    safeApiFetchJson<YouTubeArtistFocusResponse>(`/api/yt-artist?${params.toString()}`, {
-      timeoutMs: 14000,
-    })
-      .then((res) => {
+    const loadArtist = async () => {
+      try {
+        const apiRes = await safeApiFetchJson<YouTubeArtistFocusResponse>(
+          appendPipedParam(`/api/yt-artist?${params.toString()}`),
+          { timeoutMs: 14000, headers: getPipedHeaders() }
+        );
+        const hasUseful =
+          apiRes?.artist &&
+          ((apiRes.topSongs?.length || 0) > 0 ||
+            (apiRes.albums?.length || 0) > 0 ||
+            (apiRes.singles?.length || 0) > 0 ||
+            (apiRes.playlists?.length || 0) > 0);
+        const pipedFallback = hasUseful ? null : await fetchPipedArtistDirect(currentSeed.id, currentSeed.title);
+        const res: YouTubeArtistFocusResponse | null = hasUseful
+          ? apiRes
+          : pipedFallback?.artist
+          ? {
+              ...pipedFallback,
+              artist: {
+                ...pipedFallback.artist,
+                description: apiRes?.artist?.description || pipedFallback.artist.description,
+              },
+              relatedArtists:
+                pipedFallback.relatedArtists.length > 0
+                  ? pipedFallback.relatedArtists
+                  : apiRes?.relatedArtists || [],
+            }
+          : apiRes;
         if (cancelled) return;
         if (!res || !res.artist) {
           setError(
             es
-              ? 'No se pudo cargar el perfil del artista desde YouTube Music.'
-              : 'Could not load artist profile from YouTube Music.'
+              ? 'No se pudo cargar el perfil del artista con Piped / YouTube Music.'
+              : 'Could not load artist profile via Piped / YouTube Music.'
           );
           setData(null);
           return;
         }
         setData(res);
-      })
-      .catch(() => {
+      } catch {
+        const directRes = await fetchPipedArtistDirect(currentSeed.id, currentSeed.title).catch(() => null);
         if (cancelled) return;
-        setError(
-          es
-            ? 'Error de conexión al consultar YouTube Music.'
-            : 'Connection error while loading YouTube Music.'
-        );
-      })
-      .finally(() => {
+        if (directRes?.artist) {
+          setData(directRes);
+        } else {
+          setError(
+            es
+              ? 'Error de conexión al consultar Piped / YouTube Music.'
+              : 'Connection error while loading Piped / YouTube Music.'
+          );
+        }
+      } finally {
         if (!cancelled) setLoading(false);
-      });
+      }
+    };
+    void loadArtist();
 
     return () => {
       cancelled = true;
@@ -217,10 +271,12 @@ export const ArtistFocusView: React.FC<ArtistFocusViewProps> = ({
       setInlineCollection({ item, loading: true, tracks: [], error: null });
       try {
         const res = await safeApiFetchJson<{ tracks?: Track[] }>(
-          `/api/playlist?listId=${encodeURIComponent(item.id)}`,
-          { timeoutMs: 15000 }
+          appendPipedParam(`/api/playlist?listId=${encodeURIComponent(item.id)}`),
+          { timeoutMs: 15000, headers: getPipedHeaders() }
         );
-        const tracks = (res?.tracks || []).filter((t) => Boolean(t?.id));
+        const apiTracks = (res?.tracks || []).filter((t) => Boolean(t?.id));
+        const fallback = apiTracks.length > 0 ? null : await fetchPipedPlaylistDirect(item.id);
+        const tracks = apiTracks.length > 0 ? apiTracks : (fallback?.tracks || []).filter((t) => Boolean(t?.id));
         if (!tracks.length) {
           setInlineCollection({
             item,
@@ -326,6 +382,79 @@ export const ArtistFocusView: React.FC<ArtistFocusViewProps> = ({
   const playlists = data?.playlists || [];
   const relatedArtists = data?.relatedArtists || [];
 
+  const indexableTracks = useMemo<Track[]>(() => {
+    if (inlineCollection) return inlineCollection.tracks;
+    const seen = new Set<string>();
+    const out: Track[] = [];
+    for (const tr of [...topSongs, ...extraIndexedTracks]) {
+      const k = tr.id || tr.youtubeId;
+      if (!k || seen.has(k)) continue;
+      seen.add(k);
+      out.push(tr);
+    }
+    return out;
+  }, [extraIndexedTracks, inlineCollection, topSongs]);
+
+  useEffect(() => {
+    if (!indexActive || indexMode !== 'auto' || indexableTracks.length === 0) return;
+    setIndexedIds((prev) => {
+      const next = new Set(prev);
+      let changed = false;
+      for (const tr of indexableTracks) {
+        if (!next.has(tr.id)) {
+          next.add(tr.id);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [indexActive, indexMode, indexableTracks]);
+
+  const selectedIndexedTracks = useMemo(
+    () => indexableTracks.filter((tr) => indexedIds.has(tr.id)),
+    [indexableTracks, indexedIds]
+  );
+
+  const toggleIndexedTrack = useCallback((trackId: string) => {
+    setIndexedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(trackId)) next.delete(trackId);
+      else next.add(trackId);
+      return next;
+    });
+  }, []);
+
+  const triggerAutoCatalogIndex = useCallback(async () => {
+    if (inlineCollection || autoIndexingBusy) return;
+    const releaseQueue = [...albums, ...singles, ...playlists].slice(0, 6);
+    if (!releaseQueue.length) return;
+    autoIndexCancelRef.current = false;
+    setAutoIndexingBusy(true);
+    try {
+      for (const item of releaseQueue) {
+        if (autoIndexCancelRef.current) break;
+        const res = await safeApiFetchJson<{ tracks?: Track[] }>(
+          appendPipedParam(`/api/playlist?listId=${encodeURIComponent(item.id)}`),
+          { timeoutMs: 12000, headers: getPipedHeaders() }
+        );
+        const apiTracks = (res?.tracks || []).filter((t) => Boolean(t?.id));
+        const fallback = apiTracks.length > 0 ? null : await fetchPipedPlaylistDirect(item.id);
+        const found = apiTracks.length > 0 ? apiTracks : (fallback?.tracks || []).filter((t) => Boolean(t?.id));
+        if (autoIndexCancelRef.current) break;
+        if (found.length > 0) {
+          setExtraIndexedTracks((prev) => {
+            const seen = new Set(prev.map((x) => x.youtubeId || x.id));
+            return [...prev, ...found.filter((x) => !seen.has(x.youtubeId || x.id))];
+          });
+        }
+      }
+    } catch {
+      // Non-fatal
+    } finally {
+      setAutoIndexingBusy(false);
+    }
+  }, [albums, autoIndexingBusy, inlineCollection, playlists, singles]);
+
   const filteredReleases = useMemo(() => {
     if (albumFilter === 'albums') return albums;
     if (albumFilter === 'singles') return singles;
@@ -424,6 +553,70 @@ export const ArtistFocusView: React.FC<ArtistFocusViewProps> = ({
         </button>
       </div>
 
+      {/* Top Profile Indexation Mode */}
+      <div className="relative z-10 px-4 pb-2 mx-auto w-full max-w-4xl shrink-0">
+        <ProfileIndexationBar
+          active={indexActive}
+          mode={indexMode}
+          selectedCount={selectedIndexedTracks.length}
+          totalCount={indexableTracks.length}
+          indexingBusy={loading || autoIndexingBusy || Boolean(inlineCollection?.loading)}
+          accentColor={accentColor}
+          es={es}
+          onToggleActive={() => {
+            const nextActive = !indexActive;
+            setIndexActive(nextActive);
+            if (!nextActive) {
+              autoIndexCancelRef.current = true;
+            } else if (indexMode === 'auto') {
+              setIndexedIds(new Set(indexableTracks.map((t) => t.id)));
+              void triggerAutoCatalogIndex();
+            }
+          }}
+          onModeChange={(nextMode) => {
+            setIndexMode(nextMode);
+            if (nextMode === 'auto') {
+              setIndexedIds(new Set(indexableTracks.map((t) => t.id)));
+              void triggerAutoCatalogIndex();
+            } else {
+              autoIndexCancelRef.current = true;
+            }
+          }}
+          onSelectAll={() => setIndexedIds(new Set(indexableTracks.map((t) => t.id)))}
+          onSelectNone={() => setIndexedIds(new Set())}
+          onPlaySelected={() => {
+            if (!selectedIndexedTracks.length) return;
+            onPlayQueue(selectedIndexedTracks, 0);
+          }}
+          onShuffleSelected={() => {
+            if (!selectedIndexedTracks.length) return;
+            const sh = [...selectedIndexedTracks].sort(() => Math.random() - 0.5);
+            onPlayQueue(sh, 0);
+          }}
+          onAddToQueueSelected={
+            onAddTracksToQueue
+              ? () => {
+                  if (!selectedIndexedTracks.length) return;
+                  onAddTracksToQueue(selectedIndexedTracks);
+                }
+              : undefined
+          }
+          onSavePlaylistSelected={
+            onSaveAsPlaylist
+              ? () => {
+                  if (!selectedIndexedTracks.length) return;
+                  const label = inlineCollection ? inlineCollection.item.title : heroTitle;
+                  onSaveAsPlaylist(
+                    `${label} · ${es ? 'Selección' : 'Selection'}`,
+                    `${selectedIndexedTracks.length} ${es ? 'pistas indexadas' : 'indexed tracks'}`,
+                    selectedIndexedTracks
+                  );
+                }
+              : undefined
+          }
+        />
+      </div>
+
       {/* Inline Album / Playlist view */}
       {inlineCollection ? (
         <div className="relative z-10 flex-1 overflow-y-auto px-4 pb-28">
@@ -517,22 +710,33 @@ export const ArtistFocusView: React.FC<ArtistFocusViewProps> = ({
               <div className="divide-y divide-white/[0.05] rounded-2xl bg-[#0e0e10] border border-white/[0.06] overflow-hidden">
                 {inlineCollection.tracks.map((tr, idx) => {
                   const isCurrent = tr.id === currentTrackId;
+                  const checked = indexedIds.has(tr.id);
                   return (
                     <div
                       key={`${tr.id}_${idx}`}
                       {...createTapAndLongPressHandlers(
-                        () => onPlayQueue(inlineCollection.tracks, idx),
+                        () => (indexActive ? toggleIndexedTrack(tr.id) : onPlayQueue(inlineCollection.tracks, idx)),
                         () => onOpenContext(tr)
                       )}
                       role="button"
                       tabIndex={0}
                       className={`flex items-center gap-3 px-3.5 py-2.5 cursor-pointer transition-colors hover:bg-white/[0.05] touch-pan-y ${
-                        isCurrent ? 'bg-white/[0.06]' : ''
+                        indexActive && checked ? 'bg-white/[0.08]' : isCurrent ? 'bg-white/[0.06]' : ''
                       }`}
                     >
-                      <span className="w-6 text-center text-xs font-mono-tabular text-zinc-500 shrink-0">
-                        {idx + 1}
-                      </span>
+                      {indexActive ? (
+                        <span className="w-6 flex items-center justify-center shrink-0">
+                          {checked ? (
+                            <CheckSquare className="h-4 w-4" style={{ color: accentColor }} />
+                          ) : (
+                            <Square className="h-4 w-4 text-zinc-500" />
+                          )}
+                        </span>
+                      ) : (
+                        <span className="w-6 text-center text-xs font-mono-tabular text-zinc-500 shrink-0">
+                          {idx + 1}
+                        </span>
+                      )}
                       <CoverArt
                         track={tr}
                         alt={tr.title}
@@ -723,6 +927,141 @@ export const ArtistFocusView: React.FC<ArtistFocusViewProps> = ({
                     </div>
                   ) : (
                     <>
+                      {/* Overview Details & Stats Strip */}
+                      <section className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5" data-horizontal-scroll="true">
+                        <div className="shrink-0 rounded-xl bg-white/[0.06] border border-white/[0.08] px-3 py-2 flex items-center gap-2">
+                          <Music2 className="h-3.5 w-3.5 shrink-0" style={{ color: accentColor }} />
+                          <div className="leading-tight">
+                            <p className="text-xs font-bold text-white font-mono-tabular">{topSongs.length}</p>
+                            <p className="text-[10px] text-zinc-400">{es ? 'Canciones' : 'Songs'}</p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAlbumFilter('albums');
+                            setActiveTab('albums');
+                          }}
+                          className="shrink-0 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/[0.08] px-3 py-2 flex items-center gap-2 text-left transition-colors"
+                        >
+                          <Disc3 className="h-3.5 w-3.5 shrink-0" style={{ color: accentColor }} />
+                          <div className="leading-tight">
+                            <p className="text-xs font-bold text-white font-mono-tabular">{albums.length}</p>
+                            <p className="text-[10px] text-zinc-400">{es ? 'Álbumes' : 'Albums'}</p>
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAlbumFilter('singles');
+                            setActiveTab('albums');
+                          }}
+                          className="shrink-0 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/[0.08] px-3 py-2 flex items-center gap-2 text-left transition-colors"
+                        >
+                          <Disc3 className="h-3.5 w-3.5 shrink-0 text-zinc-300" />
+                          <div className="leading-tight">
+                            <p className="text-xs font-bold text-white font-mono-tabular">{singles.length}</p>
+                            <p className="text-[10px] text-zinc-400">Singles</p>
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('playlists')}
+                          className="shrink-0 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/[0.08] px-3 py-2 flex items-center gap-2 text-left transition-colors"
+                        >
+                          <ListMusic className="h-3.5 w-3.5 shrink-0" style={{ color: accentColor }} />
+                          <div className="leading-tight">
+                            <p className="text-xs font-bold text-white font-mono-tabular">{playlists.length}</p>
+                            <p className="text-[10px] text-zinc-400">Playlists</p>
+                          </div>
+                        </button>
+                        <div className="shrink-0 rounded-xl bg-white/[0.06] border border-white/[0.08] px-3 py-2 flex items-center gap-2">
+                          <Users className="h-3.5 w-3.5 shrink-0 text-zinc-300" />
+                          <div className="leading-tight">
+                            <p className="text-xs font-bold text-white font-mono-tabular">{relatedArtists.length}</p>
+                            <p className="text-[10px] text-zinc-400">{es ? 'Recomendados' : 'Similar'}</p>
+                          </div>
+                        </div>
+                      </section>
+
+                      {/* Artist Recommendations (Positioned Higher Up Above Description & Musical Catalog) */}
+                      <section className="space-y-2.5">
+                        <div className="flex items-center justify-between px-0.5">
+                          <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400 inline-flex items-center gap-1.5">
+                            <Users className="h-3.5 w-3.5" style={{ color: accentColor }} />
+                            <span>{es ? 'Recomendaciones de artista' : 'Artist recommendations'}</span>
+                          </h2>
+                          {relatedArtists.length > 0 && (
+                            <span className="text-[11px] font-mono-tabular text-zinc-500">
+                              {relatedArtists.length}
+                            </span>
+                          )}
+                        </div>
+                        {relatedArtists.length > 0 ? (
+                          <div
+                            data-horizontal-scroll="true"
+                            className="flex items-start gap-3 overflow-x-auto no-scrollbar pb-1"
+                            style={{ touchAction: 'pan-x pan-y', WebkitOverflowScrolling: 'touch' }}
+                          >
+                            {relatedArtists.map((rel) => (
+                              <button
+                                key={rel.id}
+                                type="button"
+                                onClick={() => void handleOpenInlineCollection(rel)}
+                                className="w-[88px] shrink-0 flex flex-col items-center gap-1.5 text-center group"
+                              >
+                                <CoverArt
+                                  src={rel.cover}
+                                  alt={rel.title}
+                                  className="h-[76px] w-[76px] border border-white/10 group-hover:border-white/25 shadow-lg"
+                                  rounded="rounded-full"
+                                />
+                                <span className="text-xs font-medium text-zinc-200 group-hover:text-white truncate w-full">
+                                  {rel.title}
+                                </span>
+                                {rel.subtitle && (
+                                  <span className="text-[10px] text-zinc-500 truncate w-full -mt-1">
+                                    {rel.subtitle}
+                                  </span>
+                                )}
+                              </button>
+                            ))}
+                          </div>
+                        ) : (
+                          <div className="rounded-2xl bg-[#0e0e10] border border-white/[0.06] px-4 py-3 text-xs text-zinc-500">
+                            {es
+                              ? 'No hay recomendaciones de artista disponibles todavía.'
+                              : 'No artist recommendations available yet.'}
+                          </div>
+                        )}
+                      </section>
+
+                      {/* Artist Bio / Description / Acerca de */}
+                      {summary?.description && (
+                        <section className="rounded-2xl bg-[#0e0e10] border border-white/[0.06] p-4 space-y-2">
+                          <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                            {es ? 'Descripción · Biografía · Acerca de' : 'Description · Biography · About'}
+                          </h2>
+                          <p
+                            className={`text-xs leading-relaxed text-zinc-300 whitespace-pre-wrap ${
+                              bioExpanded ? '' : 'line-clamp-4'
+                            }`}
+                          >
+                            {summary.description}
+                          </p>
+                          {summary.description.length > 200 && (
+                            <button
+                              type="button"
+                              onClick={() => setBioExpanded((v) => !v)}
+                              className="text-xs font-semibold"
+                              style={{ color: accentColor }}
+                            >
+                              {bioExpanded ? (es ? 'Ver menos' : 'Show less') : es ? 'Leer más' : 'Read more'}
+                            </button>
+                          )}
+                        </section>
+                      )}
+
                       {/* Top Songs */}
                       <section className="space-y-2.5">
                         <div className="flex items-center justify-between px-0.5">
@@ -743,22 +1082,33 @@ export const ArtistFocusView: React.FC<ArtistFocusViewProps> = ({
                           <div className="divide-y divide-white/[0.05] rounded-2xl bg-[#0e0e10] border border-white/[0.06] overflow-hidden">
                             {topSongs.map((tr, idx) => {
                               const isCurrent = tr.id === currentTrackId;
+                              const checked = indexedIds.has(tr.id);
                               return (
                                 <div
                                   key={`${tr.id}_${idx}`}
                                   {...createTapAndLongPressHandlers(
-                                    () => onPlayQueue(topSongs, idx),
+                                    () => (indexActive ? toggleIndexedTrack(tr.id) : onPlayQueue(topSongs, idx)),
                                     () => onOpenContext(tr)
                                   )}
                                   role="button"
                                   tabIndex={0}
                                   className={`flex items-center gap-3 px-3.5 py-2.5 cursor-pointer transition-colors hover:bg-white/[0.05] touch-pan-y ${
-                                    isCurrent ? 'bg-white/[0.06]' : ''
+                                    indexActive && checked ? 'bg-white/[0.08]' : isCurrent ? 'bg-white/[0.06]' : ''
                                   }`}
                                 >
-                                  <span className="w-6 text-center text-xs font-mono-tabular text-zinc-500 shrink-0">
-                                    {idx + 1}
-                                  </span>
+                                  {indexActive ? (
+                                    <span className="w-6 flex items-center justify-center shrink-0">
+                                      {checked ? (
+                                        <CheckSquare className="h-4 w-4" style={{ color: accentColor }} />
+                                      ) : (
+                                        <Square className="h-4 w-4 text-zinc-500" />
+                                      )}
+                                    </span>
+                                  ) : (
+                                    <span className="w-6 text-center text-xs font-mono-tabular text-zinc-500 shrink-0">
+                                      {idx + 1}
+                                    </span>
+                                  )}
                                   <CoverArt
                                     track={tr}
                                     alt={tr.title}
@@ -799,63 +1149,158 @@ export const ArtistFocusView: React.FC<ArtistFocusViewProps> = ({
                         )}
                       </section>
 
-                      {/* Related Artists */}
-                      {relatedArtists.length > 0 && (
+                      {indexActive && extraIndexedTracks.length > 0 && (
                         <section className="space-y-2.5">
-                          <h2 className="px-0.5 text-xs font-semibold uppercase tracking-wider text-zinc-400 inline-flex items-center gap-1.5">
-                            <Users className="h-3.5 w-3.5" style={{ color: accentColor }} />
-                            <span>{es ? 'Puede que también te guste' : 'Fans might also like'}</span>
-                          </h2>
+                          <div className="flex items-center justify-between px-0.5">
+                            <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                              {es ? 'Catálogo indexado de álbumes y playlists' : 'Indexed catalog from albums & playlists'}
+                            </h2>
+                            <span className="text-[11px] font-mono-tabular text-zinc-500">
+                              {extraIndexedTracks.length}
+                            </span>
+                          </div>
+                          <div className="divide-y divide-white/[0.05] rounded-2xl bg-[#0e0e10] border border-white/[0.06] overflow-hidden max-h-80 overflow-y-auto">
+                            {extraIndexedTracks.map((tr, idx) => {
+                              const checked = indexedIds.has(tr.id);
+                              const isCurrent = tr.id === currentTrackId;
+                              return (
+                                <div
+                                  key={`extra_${tr.id}_${idx}`}
+                                  onClick={() => toggleIndexedTrack(tr.id)}
+                                  role="button"
+                                  tabIndex={0}
+                                  className={`flex items-center gap-3 px-3.5 py-2 cursor-pointer transition-colors hover:bg-white/[0.05] ${
+                                    checked ? 'bg-white/[0.08]' : ''
+                                  }`}
+                                >
+                                  <span className="w-6 flex items-center justify-center shrink-0">
+                                    {checked ? (
+                                      <CheckSquare className="h-4 w-4" style={{ color: accentColor }} />
+                                    ) : (
+                                      <Square className="h-4 w-4 text-zinc-500" />
+                                    )}
+                                  </span>
+                                  <CoverArt track={tr} alt={tr.title} className="h-10 w-10 shrink-0" rounded="rounded-lg" />
+                                  <div className="min-w-0 flex-1">
+                                    <p className="text-xs font-semibold truncate" style={{ color: isCurrent ? accentColor : '#f4f4f5' }}>
+                                      {tr.title}
+                                    </p>
+                                    <p className="text-[11px] text-zinc-400 truncate">
+                                      {[tr.artist, tr.album].filter(Boolean).join(' • ')}
+                                    </p>
+                                  </div>
+                                  {tr.duration > 0 && (
+                                    <span className="text-[10px] font-mono-tabular text-zinc-500 shrink-0">
+                                      {formatTime(tr.duration)}
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </section>
+                      )}
+
+                      {/* Albums & Singles Preview Rail */}
+                      {(albums.length > 0 || singles.length > 0) && (
+                        <section className="space-y-2.5">
+                          <div className="flex items-center justify-between px-0.5">
+                            <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400 inline-flex items-center gap-1.5">
+                              <Disc3 className="h-3.5 w-3.5" style={{ color: accentColor }} />
+                              <span>{es ? 'Álbumes y singles' : 'Albums & singles'}</span>
+                            </h2>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAlbumFilter('all');
+                                setActiveTab('albums');
+                              }}
+                              className="text-[11px] font-semibold inline-flex items-center gap-0.5 hover:opacity-80"
+                              style={{ color: accentColor }}
+                            >
+                              <span>{es ? 'Ver todo' : 'See all'}</span>
+                              <ChevronRight className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
                           <div
                             data-horizontal-scroll="true"
                             className="flex items-start gap-3 overflow-x-auto no-scrollbar pb-1"
                             style={{ touchAction: 'pan-x pan-y', WebkitOverflowScrolling: 'touch' }}
                           >
-                            {relatedArtists.map((rel) => (
+                            {[...albums, ...singles].slice(0, 12).map((item) => (
                               <button
-                                key={rel.id}
+                                key={`preview_${item.kind}_${item.id}`}
                                 type="button"
-                                onClick={() => void handleOpenInlineCollection(rel)}
-                                className="w-[88px] shrink-0 flex flex-col items-center gap-1.5 text-center group"
+                                onClick={() => void handleOpenInlineCollection(item)}
+                                className="w-[124px] shrink-0 text-left group space-y-1.5"
                               >
-                                <CoverArt
-                                  src={rel.cover}
-                                  alt={rel.title}
-                                  className="h-[80px] w-[80px] border border-white/10 group-hover:border-white/25 shadow-lg"
-                                  rounded="rounded-full"
-                                />
-                                <span className="text-xs font-medium text-zinc-200 group-hover:text-white truncate w-full">
-                                  {rel.title}
-                                </span>
+                                <div className="relative aspect-square rounded-xl overflow-hidden bg-zinc-900 border border-white/[0.08] group-hover:border-white/25 transition-colors">
+                                  <CoverArt
+                                    src={item.cover}
+                                    alt={item.title}
+                                    className="h-full w-full"
+                                    rounded="rounded-none"
+                                  />
+                                </div>
+                                <p className="text-xs font-semibold text-zinc-100 truncate leading-snug">
+                                  {item.title}
+                                </p>
+                                <p className="text-[10px] text-zinc-400 truncate">
+                                  {item.subtitle || (item.kind === 'single' ? 'Single / EP' : es ? 'Álbum' : 'Album')}
+                                </p>
                               </button>
                             ))}
                           </div>
                         </section>
                       )}
 
-                      {/* Artist Bio / Description */}
-                      {summary?.description && (
-                        <section className="rounded-2xl bg-[#0e0e10] border border-white/[0.06] p-4 space-y-2">
-                          <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
-                            {es ? 'Acerca de' : 'About'}
-                          </h2>
-                          <p
-                            className={`text-xs leading-relaxed text-zinc-300 ${
-                              bioExpanded ? '' : 'line-clamp-4'
-                            }`}
-                          >
-                            {summary.description}
-                          </p>
-                          {summary.description.length > 220 && (
+                      {/* Playlists Preview Rail */}
+                      {playlists.length > 0 && (
+                        <section className="space-y-2.5">
+                          <div className="flex items-center justify-between px-0.5">
+                            <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400 inline-flex items-center gap-1.5">
+                              <ListMusic className="h-3.5 w-3.5" style={{ color: accentColor }} />
+                              <span>Playlists</span>
+                            </h2>
                             <button
                               type="button"
-                              onClick={() => setBioExpanded((v) => !v)}
-                              className="text-xs font-semibold"
+                              onClick={() => setActiveTab('playlists')}
+                              className="text-[11px] font-semibold inline-flex items-center gap-0.5 hover:opacity-80"
                               style={{ color: accentColor }}
                             >
-                              {bioExpanded ? (es ? 'Ver menos' : 'Show less') : es ? 'Leer más' : 'Read more'}
+                              <span>{es ? 'Ver todo' : 'See all'}</span>
+                              <ChevronRight className="h-3.5 w-3.5" />
                             </button>
-                          )}
+                          </div>
+                          <div
+                            data-horizontal-scroll="true"
+                            className="flex items-start gap-3 overflow-x-auto no-scrollbar pb-1"
+                            style={{ touchAction: 'pan-x pan-y', WebkitOverflowScrolling: 'touch' }}
+                          >
+                            {playlists.slice(0, 12).map((item) => (
+                              <button
+                                key={`preview_pl_${item.id}`}
+                                type="button"
+                                onClick={() => void handleOpenInlineCollection(item)}
+                                className="w-[124px] shrink-0 text-left group space-y-1.5"
+                              >
+                                <div className="relative aspect-square rounded-xl overflow-hidden bg-zinc-900 border border-white/[0.08] group-hover:border-white/25 transition-colors">
+                                  <CoverArt
+                                    src={item.cover}
+                                    alt={item.title}
+                                    className="h-full w-full"
+                                    rounded="rounded-none"
+                                  />
+                                </div>
+                                <p className="text-xs font-semibold text-zinc-100 truncate leading-snug">
+                                  {item.title}
+                                </p>
+                                <p className="text-[10px] text-zinc-400 truncate">
+                                  {item.subtitle || 'Playlist'}
+                                </p>
+                              </button>
+                            ))}
+                          </div>
                         </section>
                       )}
                     </>

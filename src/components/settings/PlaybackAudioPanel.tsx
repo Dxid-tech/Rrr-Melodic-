@@ -129,6 +129,11 @@ export const PlaybackAudioPanel: React.FC<PlaybackAudioPanelProps> = ({
   const [sourcesOpen, setSourcesOpen] = useState(false);
 
   const safeAccent = /^#[0-9a-f]{3,8}$/i.test(accentColor) ? accentColor : '#7ccbf0';
+  const netConn =
+    typeof navigator !== 'undefined'
+      ? (navigator as Navigator & { connection?: { type?: string } }).connection
+      : undefined;
+  const isWifiActive = netConn?.type === 'wifi';
   const order = (
     uiPrefs.audioSourceOrder?.length ? uiPrefs.audioSourceOrder : ['monochrome', 'kuwo', 'netease']
   ).filter((id): id is AudioSourceItem['id'] => id in AUDIO_SOURCE_META);
@@ -268,7 +273,17 @@ export const PlaybackAudioPanel: React.FC<PlaybackAudioPanelProps> = ({
             className="w-full px-4 py-4 flex items-center gap-3.5 text-left hover:bg-white/[0.03] transition-colors"
           >
             <Wifi className="w-5 h-5 text-zinc-300 shrink-0" />
-            <span className="text-[15.5px] font-semibold text-white flex-1">Con Wi-Fi</span>
+            <div className="flex items-center gap-2 flex-1 min-w-0">
+              <span className="text-[15.5px] font-semibold text-white truncate">Con Wi-Fi</span>
+              {isWifiActive && (
+                <span
+                  className="px-1.5 py-0.5 rounded text-[9.5px] font-bold tracking-wide shrink-0"
+                  style={{ backgroundColor: `${safeAccent}26`, color: safeAccent }}
+                >
+                  EN USO
+                </span>
+              )}
+            </div>
             <span className="text-[14px] text-zinc-400">{uiPrefs.wifiQuality || 'Alta'}</span>
             <ChevronRight className="w-4 h-4 text-zinc-400 shrink-0" />
           </button>
@@ -290,12 +305,14 @@ export const PlaybackAudioPanel: React.FC<PlaybackAudioPanelProps> = ({
               <span className="text-[15.5px] font-semibold text-white truncate">
                 Con datos móviles
               </span>
-              <span
-                className="px-1.5 py-0.5 rounded text-[9.5px] font-bold tracking-wide shrink-0"
-                style={{ backgroundColor: `${safeAccent}26`, color: safeAccent }}
-              >
-                EN USO
-              </span>
+              {!isWifiActive && (
+                <span
+                  className="px-1.5 py-0.5 rounded text-[9.5px] font-bold tracking-wide shrink-0"
+                  style={{ backgroundColor: `${safeAccent}26`, color: safeAccent }}
+                >
+                  EN USO
+                </span>
+              )}
             </div>
             <span className="text-[14px] text-zinc-400">{uiPrefs.mobileQuality || 'Alta'}</span>
             <ChevronRight className="w-4 h-4 text-zinc-400 shrink-0" />
@@ -402,7 +419,15 @@ export const PlaybackAudioPanel: React.FC<PlaybackAudioPanelProps> = ({
               active={uiPrefs.preferUsbDac ?? false}
               accentColor={safeAccent}
               label="Prefer USB DAC"
-              onToggle={() => onUpdateUiPrefs({ preferUsbDac: !(uiPrefs.preferUsbDac ?? false) })}
+              onToggle={() => {
+                const next = !(uiPrefs.preferUsbDac ?? false);
+                onUpdateUiPrefs({ preferUsbDac: next });
+                onToast(
+                  es
+                    ? `USB DAC exclusivo ${next ? 'activado' : 'desactivado'}`
+                    : `USB DAC exclusive ${next ? 'enabled' : 'disabled'}`
+                );
+              }}
             />
           </div>
 
@@ -418,9 +443,15 @@ export const PlaybackAudioPanel: React.FC<PlaybackAudioPanelProps> = ({
               active={uiPrefs.loudnessNormalization ?? false}
               accentColor={safeAccent}
               label="Loudness normalization"
-              onToggle={() =>
-                onUpdateUiPrefs({ loudnessNormalization: !(uiPrefs.loudnessNormalization ?? false) })
-              }
+              onToggle={() => {
+                const next = !(uiPrefs.loudnessNormalization ?? false);
+                onUpdateUiPrefs({ loudnessNormalization: next });
+                onToast(
+                  es
+                    ? `Normalización de volumen ${next ? 'activada' : 'desactivada'}`
+                    : `Loudness normalization ${next ? 'enabled' : 'disabled'}`
+                );
+              }}
             />
           </div>
 
@@ -438,9 +469,15 @@ export const PlaybackAudioPanel: React.FC<PlaybackAudioPanelProps> = ({
               active={uiPrefs.spatialAudio3d ?? true}
               accentColor={safeAccent}
               label="3D Spatial Audio"
-              onToggle={() =>
-                onUpdateUiPrefs({ spatialAudio3d: !(uiPrefs.spatialAudio3d ?? true) })
-              }
+              onToggle={() => {
+                const next = !(uiPrefs.spatialAudio3d ?? true);
+                onUpdateUiPrefs({ spatialAudio3d: next });
+                onToast(
+                  es
+                    ? `Audio espacial 3D ${next ? 'activado' : 'desactivado'}`
+                    : `3D Spatial Audio ${next ? 'enabled' : 'disabled'}`
+                );
+              }}
             />
           </div>
 

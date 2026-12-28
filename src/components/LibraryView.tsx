@@ -6,7 +6,6 @@ import {
   ArrowUpDown,
   Bell,
   BellRing,
-  Cast,
   Check,
   CheckSquare,
   ChevronLeft,
@@ -481,12 +480,43 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     { id: 'all', label: translate(lang, 'all') },
   ];
 
-  const sortItems = <T,>(arr: T[], getName: (x: T) => string, getCount: (x: T) => number): T[] => {
+  const getTrackRecency = (t: Track): number => {
+    const added = Number(t.addedAt || 0);
+    if (Number.isFinite(added) && added > 0) return added;
+    const yrMatch = String(t.year || '').match(/\b(19|20)\d{2}\b/);
+    if (yrMatch) return Date.UTC(Number(yrMatch[0]), 0, 1);
+    return 0;
+  };
+  const getGroupRecency = (list: Track[]): number =>
+    list.reduce((max, t) => Math.max(max, getTrackRecency(t)), 0);
+
+  const sortItems = <T,>(
+    arr: T[],
+    getName: (x: T) => string,
+    getCount: (x: T) => number,
+    getRecency?: (x: T) => number
+  ): T[] => {
     const copy = arr.slice();
+    const cmpAlpha = (a: T, b: T) =>
+      String(getName(a) || '').localeCompare(String(getName(b) || ''), undefined, {
+        sensitivity: 'base',
+        numeric: true,
+      });
     if (sortMode === 'alpha') {
-      copy.sort((a, b) => String(getName(a) || '').localeCompare(String(getName(b) || '')));
+      copy.sort(cmpAlpha);
     } else if (sortMode === 'count') {
-      copy.sort((a, b) => getCount(b) - getCount(a));
+      copy.sort((a, b) => {
+        const diff = getCount(b) - getCount(a);
+        return diff !== 0 ? diff : cmpAlpha(a, b);
+      });
+    } else if (getRecency) {
+      const hasAnyTimestamp = copy.some((x) => getRecency(x) > 0);
+      if (hasAnyTimestamp) {
+        copy.sort((a, b) => {
+          const diff = getRecency(b) - getRecency(a);
+          return diff !== 0 ? diff : cmpAlpha(a, b);
+        });
+      }
     }
     if (!sortAsc) copy.reverse();
     return copy;
@@ -498,7 +528,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     if (!albumsMap.has(alb)) albumsMap.set(alb, []);
     albumsMap.get(alb)!.push(t);
   });
-  const allAlbumEntries = sortItems([...albumsMap.entries()], (x) => x[0], (x) => x[1].length);
+  const allAlbumEntries = sortItems(
+    [...albumsMap.entries()],
+    (x) => x[0],
+    (x) => x[1].length,
+    (x) => getGroupRecency(x[1])
+  );
   const hiddenAlbumsSet = hiddenAlbumKeys ?? new Set<string>();
   const sortedAlbums = allAlbumEntries.filter(([name]) => !hiddenAlbumsSet.has(name.trim().toLowerCase()));
   const hiddenAlbumEntries = allAlbumEntries.filter(([name]) => hiddenAlbumsSet.has(name.trim().toLowerCase()));
@@ -509,7 +544,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     if (!foldersMap.has(fld)) foldersMap.set(fld, []);
     foldersMap.get(fld)!.push(t);
   });
-  const sortedFolders = sortItems([...foldersMap.entries()], (x) => x[0], (x) => x[1].length);
+  const sortedFolders = sortItems(
+    [...foldersMap.entries()],
+    (x) => x[0],
+    (x) => x[1].length,
+    (x) => getGroupRecency(x[1])
+  );
 
   const genresMap = new Map<string, Track[]>();
   allTracks.forEach((t) => {
@@ -517,7 +557,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     if (!genresMap.has(g)) genresMap.set(g, []);
     genresMap.get(g)!.push(t);
   });
-  const sortedGenres = sortItems([...genresMap.entries()], (x) => x[0], (x) => x[1].length);
+  const sortedGenres = sortItems(
+    [...genresMap.entries()],
+    (x) => x[0],
+    (x) => x[1].length,
+    (x) => getGroupRecency(x[1])
+  );
 
   const artistsMap = new Map<string, ArtistEntry>();
   importedArtists.forEach((imp) => {
@@ -538,10 +583,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const sortedArtists = sortItems(
     [...artistsMap.values()],
     (x) => x.name,
-    (x) => x.tracks.length
+    (x) => x.tracks.length,
+    (x) => Math.max(getGroupRecency(x.tracks), Number(x.imported?.addedAt || 0))
   );
 
-  const sortedPlaylists = sortItems(playlists, (p) => String(p.name || ''), (p) => (p.tracks || []).length);
+  const sortedPlaylists = sortItems(
+    playlists,
+    (p) => String(p.name || ''),
+    (p) => (p.tracks || []).length,
+    (p) => Number(p.created || 0)
+  );
   const visibleLibraryPlaylists = playlistQuery.trim()
     ? sortedPlaylists.filter((p) => {
         const q = playlistQuery.trim().toLowerCase();
@@ -552,7 +603,36 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       })
     : sortedPlaylists;
 
-  const sortedSongs = sortItems(allTracks, (t) => String(t.title || ''), (t) => t.duration || 0);
+  const sortedSubscriptions = sortItems(
+    subscriptions,
+    (s) => String(s.title || ''),
+    (s) => (s.kind === 'channel' ? 2 : s.kind === 'artist' ? 1 : 0)
+  );
+
+  const sortedRegisteredFolders = sortItems(
+    registeredFolders,
+    (rf) => getCardLabel(`rf_${rf.id}`, rf.name),
+    (rf) => {
+      const matched = allTracks.filter((t) =>
+        rf.id === 'msfld_all'
+          ? String(t.storageUri || '').startsWith('mediastore://')
+          : (t.folder || t.album || '').toLowerCase() === rf.name.toLowerCase() ||
+            (t.relativePath || '').toLowerCase().startsWith(`${rf.name.toLowerCase()}/`)
+      );
+      return matched.length || rf.trackCount || 0;
+    },
+    (rf) => Number(rf.addedAt || 0)
+  );
+
+  const sortedSongs = sortItems(
+    allTracks,
+    (t) => String(t.title || ''),
+    (t) => t.duration || 0,
+    getTrackRecency
+  );
+  const sortedRadioTracks = sortedSongs.filter(
+    (t) => t.platform === 'radio' || String(t.genre || '').trim().toLowerCase() === 'radio'
+  );
   const videoSongsCount = sortedSongs.filter(isVideoTrack).length;
   const visibleSongs = videosOnly ? sortedSongs.filter(isVideoTrack) : sortedSongs;
   const favoriteTracks = sortedSongs.filter((t) => likedTrackIds.has(t.id));
@@ -924,18 +1004,21 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         icon: <Folder className="w-[26px] h-[26px] shrink-0 mix-neon-icon" strokeWidth={2} />,
         onClick: () => onSubtabChange('explorer'),
       },
-      {
-        id: 'radios',
-        label: es ? 'Radios de internet' : 'Internet radio',
-        icon: <Radio className="w-[26px] h-[26px] shrink-0 mix-neon-icon" strokeWidth={2} />,
-        onClick: () => {
-          if (onOpenStreaming) {
-            onOpenStreaming();
-          } else {
-            onSubtabChange('genres');
-          }
-        },
-      },
+      ...(sortedRadioTracks.length > 0
+        ? [
+            {
+              id: 'radio_tracks',
+              label: 'Radio',
+              icon: <Radio className="w-[26px] h-[26px] shrink-0 mix-neon-icon" strokeWidth={2} />,
+              onClick: () =>
+                onOpenCollection({
+                  kind: 'genre',
+                  title: 'Radio',
+                  tracks: sortedRadioTracks,
+                }),
+            },
+          ]
+        : []),
       {
         id: 'import',
         label: es ? 'Importar' : 'Import',
@@ -943,6 +1026,27 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         onClick: onOpenPlusSheet,
       },
     ];
+
+    const hubCounts: Record<string, number> = {
+      songs: sortedSongs.length,
+      all_artists: sortedArtists.length,
+      subscriptions: sortedSubscriptions.length,
+      favorites: favoriteTracks.length,
+      albums: sortedAlbums.length,
+      playlists: sortedPlaylists.length,
+      folders: sortedFolders.length,
+      genres: sortedGenres.length,
+      album_artists: sortedArtists.length,
+      explorer: sortedRegisteredFolders.length || sortedFolders.length,
+      radio_tracks: sortedRadioTracks.length,
+      import: 0,
+    };
+
+    const orderedHubItems = sortItems(
+      hubItems,
+      (item) => getCardLabel(`hub_${item.id}`, item.label),
+      (item) => hubCounts[item.id] ?? 0
+    );
 
     return (
       <div className="space-y-4 sm:space-y-5 pb-6 min-w-0 max-w-full overflow-x-clip">
@@ -965,27 +1069,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             >
               <Filter className="w-[21px] h-[21px] mix-neon-icon" strokeWidth={2} />
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (onOpenStreaming) {
-                  onOpenStreaming();
-                } else {
-                  onGoSearch();
-                }
-              }}
-              className="min-w-[44px] min-h-[40px] rounded-full flex items-center justify-center hover:bg-white/10 transition-all active:scale-95"
-              aria-label={es ? 'Radios y streaming' : 'Radio & streaming'}
-              title={es ? 'Radios y streaming' : 'Radio & streaming'}
-            >
-              <Cast className="w-[21px] h-[21px] mix-neon-icon" strokeWidth={2} />
-            </button>
           </div>
         </div>
 
         {/* Semi-transparent neon border-only category grid */}
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-3">
-          {hubItems.map((item, idx) => {
+          {orderedHubItems.map((item, idx) => {
             const cardKey = `hub_${item.id}`;
             const displayLabel = getCardLabel(cardKey, item.label);
             return (
@@ -1297,14 +1386,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   aria-label={sortLabel}
                 >
                   <Filter className="w-[18px] h-[18px] mix-neon-icon" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => (onOpenStreaming ? onOpenStreaming() : onGoSearch())}
-                  className="min-w-[40px] min-h-[36px] rounded-full flex items-center justify-center hover:bg-white/10 transition-colors"
-                  aria-label={es ? 'Radios y streaming' : 'Radio & streaming'}
-                >
-                  <Cast className="w-[18px] h-[18px] mix-neon-icon" />
                 </button>
               </div>
             </div>
@@ -1852,7 +1933,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             </div>
           ) : (
             <div className="space-y-2.5">
-              {registeredFolders.map((rf) => {
+              {sortedRegisteredFolders.map((rf) => {
                 const matchedTracks = allTracks.filter((t) =>
                   rf.id === 'msfld_all'
                     ? String(t.storageUri || '').startsWith('mediastore://')
@@ -2182,7 +2263,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-3 sm:gap-4 min-w-0">
-                {subscriptions.map((sub) => (
+                {sortedSubscriptions.map((sub) => (
                   <div
                     key={`${sub.kind}_${sub.id}`}
                     role="button"

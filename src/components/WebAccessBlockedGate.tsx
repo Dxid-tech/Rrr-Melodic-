@@ -21,9 +21,14 @@ export function WebAccessBlockedGate() {
 
       <div className="relative z-10 w-full max-w-md space-y-5">
         <div className="flex flex-col items-center text-center">
-          <div className="relative mb-3 flex h-20 w-20 items-center justify-center rounded-3xl border border-amber-500/30 bg-gradient-to-b from-amber-500/20 to-zinc-900/90 p-4 shadow-2xl shadow-amber-500/10">
-            <MelodicBrandMark className="h-12 w-12 text-amber-400" />
-            <div className="absolute -bottom-1 -right-1 flex h-6 w-6 items-center justify-center rounded-full bg-red-500 text-white shadow-md">
+          <div className="relative mb-3 flex items-center justify-center">
+            <span className="melodic-vinyl-badge w-20 h-20">
+              <span className="melodic-vinyl-ring" aria-hidden="true" />
+              <span className="melodic-vinyl-inner flex items-center justify-center">
+                <MelodicBrandMark className="w-full h-full rounded-full" />
+              </span>
+            </span>
+            <div className="absolute -bottom-1 -right-1 flex h-6 w-6 items-center justify-center rounded-full bg-red-500 text-white">
               <Lock className="h-3.5 w-3.5" />
             </div>
           </div>
@@ -81,7 +86,7 @@ export function WebAccessBlockedGate() {
 
             <div className="flex items-center justify-between pt-2">
               <span className="text-zinc-400">Versión</span>
-              <span className="font-mono text-zinc-200">v2.0.9 (Build 11)</span>
+              <span className="font-mono text-zinc-200">v2.1.2 (Build 14)</span>
             </div>
           </div>
         </div>

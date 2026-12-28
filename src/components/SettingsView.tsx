@@ -79,6 +79,7 @@ import {
 } from 'lucide-react';
 import { MelodicBrandMark } from './MelodicBrandMark';
 import { usePWAInstall } from '../lib/usePWAInstall';
+import { audioEngine } from '../lib/audioEngine';
 import { StorageFoldersPanel } from './settings/StorageFoldersPanel';
 import {
   DEFAULT_EQ_ADVANCED_PREFS,
@@ -150,7 +151,7 @@ import {
   setAllowPreviewsPref,
   type SoundCloudAuthStatus,
 } from '../lib/soundcloudClient';
-import { SoundCloudSettingsPanel } from './settings/SoundCloudSettingsPanel';
+import { PipedSettingsPanel } from './settings/PipedSettingsPanel';
 import { YouTubeMusicSettingsPanel } from './settings/YouTubeMusicSettingsPanel';
 import { MetrolistSettingsPanel } from './settings/MetrolistSettingsPanel';
 import { fetchMetrolistStatus, type MetrolistSessionStatus } from '../lib/metrolistLibrary';
@@ -511,6 +512,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       saveInterfacePrefs(next);
       return next;
     });
+    if (
+      typeof patch.dolbyAtmos === 'boolean' ||
+      typeof patch.spatialAudio3d === 'boolean' ||
+      typeof patch.loudnessNormalization === 'boolean'
+    ) {
+      audioEngine.setDspOptions({
+        ...(typeof patch.dolbyAtmos === 'boolean' ? { dolbyAtmos: patch.dolbyAtmos } : {}),
+        ...(typeof patch.spatialAudio3d === 'boolean' ? { spatialAudio3d: patch.spatialAudio3d } : {}),
+        ...(typeof patch.loudnessNormalization === 'boolean'
+          ? { loudnessNormalization: patch.loudnessNormalization }
+          : {}),
+      });
+    }
+    if (typeof patch.loudnessNormalization === 'boolean' && Boolean(prefs.norm) !== patch.loudnessNormalization) {
+      onTogglePref('norm');
+    }
+    if (typeof patch.preferUsbDac === 'boolean') {
+      onUpdateAudioSettings({ usbDacExclusive: patch.preferUsbDac });
+    }
+    if (patch.outputPrecision) {
+      onUpdateAudioSettings({
+        fixed16Bit: patch.outputPrecision === '16bit',
+        usbBitDepth: patch.outputPrecision === '32bit' ? '32-bit' : '16-bit',
+      });
+    }
   };
   const resetUiPrefsKeys = (keys: Array<keyof InterfacePrefs>) => {
     setUiPrefs((prev) => {
@@ -1163,7 +1189,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       lastfm: 'Last.fm',
       ytmusic: 'YouTube Music',
       metrolist: 'Metrolist (Cookies)',
-      soundcloud: 'SoundCloud',
+      soundcloud: 'Piped (Instancias)',
       speed_dial: es ? 'Marcador rápido y suscripciones' : 'Speed dial & subscriptions',
       app_info: es ? 'Información de la app' : 'App Info',
       themes: es ? 'Temas, iconos, fuentes y colores' : 'Themes, icons, fonts & colors',
@@ -1387,11 +1413,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         {subpage === 'edit_profile' && (
           <div className="rounded-2xl bg-zinc-900/70 border border-white/10 p-5 space-y-4">
             <div className="flex items-center gap-3.5 pb-2 border-b border-white/5">
-              <MelodicBrandMark
-                variant="hd"
-                alt={draftName || 'Melodic'}
-                className="w-14 h-14 rounded-full border border-white/20 shadow-lg shrink-0"
-              />
+              <span className="melodic-vinyl-badge w-14 h-14 shrink-0">
+                <span className="melodic-vinyl-ring" aria-hidden="true" />
+                <span className="melodic-vinyl-inner flex items-center justify-center">
+                  <MelodicBrandMark
+                    variant="hd"
+                    alt={draftName || 'Melodic'}
+                    className="w-full h-full rounded-full"
+                  />
+                </span>
+              </span>
               <div className="min-w-0">
                 <p className="text-sm font-bold text-white truncate">{draftName || 'Melodic'}</p>
                 <p className="text-xs text-zinc-400 truncate">{draftHandle || '@melodic_user'}</p>
@@ -1497,11 +1528,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         {subpage === 'subscription' && (
           <div className="rounded-2xl bg-zinc-900/70 border border-white/10 p-6 text-center space-y-4">
-            <MelodicBrandMark
-              variant="hd"
-              alt="Melodic"
-              className="w-20 h-20 mx-auto rounded-2xl border border-white/15 shadow-lg"
-            />
+            <span className="melodic-vinyl-badge w-20 h-20 mx-auto">
+              <span className="melodic-vinyl-ring" aria-hidden="true" />
+              <span className="melodic-vinyl-inner flex items-center justify-center">
+                <MelodicBrandMark
+                  variant="hd"
+                  alt="Melodic"
+                  className="w-full h-full rounded-full"
+                />
+              </span>
+            </span>
             <div>
               <h3 className="font-display text-lg font-bold text-white">Melodic Open Edition</h3>
               <p className="text-xs text-zinc-400 mt-1">
@@ -1586,10 +1622,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         )}
 
         {subpage === 'soundcloud' && (
-          <SoundCloudSettingsPanel
+          <PipedSettingsPanel
             es={es}
             accentColor={accentColor}
-            onStatusChange={setSoundcloudStatus}
             onToast={onToast}
           />
         )}
@@ -2375,7 +2410,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 label="Fixed 16-bit"
                 active={audioSettings.fixed16Bit}
                 accentColor={accentColor}
-                disabled={audioSettings.btExclusive}
                 onToggle={() => onUpdateAudioSettings({ fixed16Bit: !audioSettings.fixed16Bit })}
               />
             </M3Section>
@@ -2624,13 +2658,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 label={es ? 'Restablecer la base de datos de AutoEQ' : 'Reset AutoEQ database'}
                 accentColor={accentColor}
                 trailing="none"
-                onClick={() =>
+                onClick={() => {
+                  try {
+                    localStorage.removeItem('melodic_autoeq');
+                  } catch {
+                    // Ignore storage errors
+                  }
+                  audioEngine.setPreset('flat');
+                  audioEngine.setPreampDb(0);
                   onToast(
                     es
-                      ? 'Base de datos de AutoEQ restablecida'
-                      : 'AutoEQ database reset'
-                  )
-                }
+                      ? 'Base de datos de AutoEQ y ecualizador restablecidos'
+                      : 'AutoEQ database and equalizer reset'
+                  );
+                }}
               />
               <M3ToggleRow
                 icon={Usb}
@@ -3935,14 +3976,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div className="rounded-2xl bg-zinc-900/70 border border-white/10 p-5 space-y-2">
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-0">
-                  <MelodicBrandMark
-                    variant="hd"
-                    alt="Melodic HD Logo"
-                    className="w-14 h-14 rounded-2xl border border-white/15 shadow-md shrink-0"
-                  />
+                  <span className="melodic-vinyl-badge w-14 h-14 shrink-0">
+                    <span className="melodic-vinyl-ring" aria-hidden="true" />
+                    <span className="melodic-vinyl-inner flex items-center justify-center">
+                      <MelodicBrandMark
+                        variant="hd"
+                        alt="Melodic HD Logo"
+                        className="w-full h-full rounded-full"
+                      />
+                    </span>
+                  </span>
                   <div className="min-w-0">
                     <p className="font-display text-lg font-bold text-white truncate">Melodic Android APK</p>
-                    <p className="text-xs text-zinc-400">app.melodic.player · v2.0.9 (11) · R8 Protegido</p>
+                    <p className="text-xs text-zinc-400">app.melodic.player · v2.1.2 (14) · R8 Protegido</p>
                   </div>
                 </div>
                 <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shrink-0">
@@ -4087,12 +4133,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </p>
                   <p className="text-xs text-zinc-400 mt-0.5 leading-relaxed">
                     {es
-                      ? 'Configura video, cámara, micrófono, imagen en imagen (PiP) y superposición en APK Debug v2.0.9 sin afectar la reproducción en segundo plano.'
-                      : 'Manage video, camera, microphone, picture-in-picture (PiP), and overlay permissions in APK Debug v2.0.9 without interrupting background playback.'}
+                      ? 'Configura video, cámara, micrófono, imagen en imagen (PiP) y superposición en APK Debug v2.1.2 sin afectar la reproducción en segundo plano.'
+                      : 'Manage video, camera, microphone, picture-in-picture (PiP), and overlay permissions in APK Debug v2.1.2 without interrupting background playback.'}
                   </p>
                 </div>
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-white/10 text-zinc-200 shrink-0">
-                  v2.0.9
+                  v2.1.2
                 </span>
               </div>
 
@@ -4283,7 +4329,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
               <div className="px-4 py-3 flex justify-between gap-3">
                 <span>{es ? 'Compilación APK' : 'APK build'}</span>
-                <span className="text-zinc-500 text-right">v2.0.9 Debug · npm run cap:sync</span>
+                <span className="text-zinc-500 text-right">v2.1.2 Debug · npm run cap:sync</span>
               </div>
               <div className="px-4 py-3 flex justify-between gap-3">
                 <span>Web Audio DSP + React</span>
@@ -4642,21 +4688,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           onClick={() => openSub('metrolist')}
         />
         <M3Row
-          icon={Music2}
-          label="SoundCloud"
-          value={
-            soundcloudStatus?.connected
-              ? soundcloudStatus.authMode === 'token'
-                ? es
-                  ? 'Conectado · Token'
-                  : 'Connected · Token'
-                : es
-                ? 'Conectado · OAuth'
-                : 'Connected · OAuth'
-              : es
-              ? 'Respaldo'
-              : 'Backup'
-          }
+          icon={Globe}
+          label="Piped (Instancias)"
+          value={es ? 'Instancias activas · Respaldo' : 'Active instances · Backup'}
           accentColor={accentColor}
           onClick={() => openSub('soundcloud')}
         />
@@ -4732,7 +4766,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <M3Row
           icon={Smartphone}
           label={es ? 'Android APK y servidor' : 'Android APK & server'}
-          value={apkRuntime ? 'APK Native · v2.0.9' : 'Version 2.0.9'}
+          value={apkRuntime ? 'APK Native · v2.1.2' : 'Version 2.1.2'}
           accentColor={accentColor}
           onClick={() => openSub('app_info')}
         />

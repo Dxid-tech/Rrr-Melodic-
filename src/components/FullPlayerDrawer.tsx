@@ -449,9 +449,13 @@ const WaveformSeekBar: React.FC<{
         ctx.fill();
         const playedW = Math.max(0, thumbX - padX);
         if (playedW > 0.5) {
+          ctx.save();
+          ctx.shadowColor = accent;
+          ctx.shadowBlur = scrubbing ? 16 : 12 + liveEnergy * 8;
           ctx.fillStyle = accent;
           traceCapsule(padX, midY - barH / 2, playedW, barH, barH / 2);
           ctx.fill();
+          ctx.restore();
         }
       } else if (style === 'slim') {
         const barH = scrubbing ? 4.5 : 2.6;
@@ -460,9 +464,13 @@ const WaveformSeekBar: React.FC<{
         ctx.fill();
         const playedW = Math.max(0, thumbX - padX);
         if (playedW > 0.5) {
+          ctx.save();
+          ctx.shadowColor = accent;
+          ctx.shadowBlur = scrubbing ? 16 : 12 + liveEnergy * 8;
           ctx.fillStyle = accent;
           traceCapsule(padX, midY - barH / 2, playedW, barH, barH / 2);
           ctx.fill();
+          ctx.restore();
         }
         if (scrubbing) {
           ctx.fillStyle = '#ffffff';
@@ -475,9 +483,13 @@ const WaveformSeekBar: React.FC<{
         const gap = 6;
         const playedW = Math.max(0, thumbX - padX - gap);
         if (playedW > 2) {
+          ctx.save();
+          ctx.shadowColor = accent;
+          ctx.shadowBlur = scrubbing ? 16 : 12 + liveEnergy * 8;
           ctx.fillStyle = accent;
           traceCapsule(padX, midY - barH / 2, playedW, barH, 4.5);
           ctx.fill();
+          ctx.restore();
         }
         const remStart = thumbX + gap;
         const remW = Math.max(0, endX - remStart);
@@ -1813,7 +1825,7 @@ export const FullPlayerDrawer: React.FC<FullPlayerDrawerProps> = ({
       />
 
       {/* Top Scrim & Controls */}
-      <header className={`relative z-20 flex flex-col px-4 ${partial ? 'pt-1 pb-1' : 'pt-safe-top pb-2'} bg-gradient-to-b from-black/80 via-black/35 to-transparent shrink-0`}>
+      <header className={`relative z-20 flex flex-col px-4 ${partial ? 'pt-1 pb-1' : 'pt-safe-top pb-2'} bg-transparent shrink-0`}>
         <div className="w-10 h-1 rounded-full bg-white/30 mx-auto mt-1 mb-1.5" aria-hidden="true" />
         <div className="flex items-start justify-between gap-2 min-h-[44px]">
           <button
@@ -1845,23 +1857,15 @@ export const FullPlayerDrawer: React.FC<FullPlayerDrawerProps> = ({
             <button
               type="button"
               onClick={onToggleLike}
-              className={`min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full backdrop-blur-md transition-all active:scale-95 shrink-0 ring-1 ${
-                isLiked
-                  ? 'bg-black/60 text-white ring-white/25'
-                  : 'bg-black/45 hover:bg-black/75 text-zinc-200 hover:text-white ring-white/15'
-              }`}
+              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full bg-transparent hover:bg-transparent transition-transform active:scale-95 shrink-0"
               aria-label={translate(lang, 'favorites')}
               aria-pressed={isLiked}
               title={translate(lang, 'favorites')}
             >
               <LikeStarsIcon
-                className="w-[22px] h-[22px]"
+                className="w-[26px] h-[26px]"
                 filled={isLiked}
-                style={
-                  isLiked
-                    ? { color: accentColor, filter: `drop-shadow(0 0 8px ${accentColor}88)` }
-                    : undefined
-                }
+                style={isLiked ? { color: accentColor } : undefined}
               />
             </button>
           </div>
@@ -2224,7 +2228,7 @@ export const FullPlayerDrawer: React.FC<FullPlayerDrawerProps> = ({
                 }}
                 onPointerCancel={() => { audioTapDownRef.current = null; }}
               >
-                <CoverArt track={track} alt={track.title} className="w-full h-full object-cover" rounded="rounded-none" />
+                <CoverArt track={track} alt={track.title} className="w-full h-full object-cover" rounded="rounded-none" zoom={false} />
                 <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-black/25 pointer-events-none" />
                 {renderSeekRipple()}
               </div>
@@ -2384,19 +2388,19 @@ export const FullPlayerDrawer: React.FC<FullPlayerDrawerProps> = ({
               onClick={() => setStationHubOpen((v) => !v)}
               className={`min-w-[44px] min-h-[42px] px-3 flex items-center justify-center gap-1.5 rounded-full transition-all active:scale-95 ${
                 stationHubOpen || activeStationLabel
-                  ? 'bg-white/15 ring-1 ring-white/25'
-                  : 'bg-white/[0.08] text-zinc-200 hover:text-white hover:bg-white/15 ring-1 ring-white/10'
+                  ? 'bg-transparent text-white'
+                  : 'bg-transparent text-zinc-200 hover:text-white'
               }`}
               style={
                 activeStationLabel || stationHubOpen
-                  ? { color: accentColor, boxShadow: `0 0 16px ${accentColor}30` }
+                  ? { color: accentColor }
                   : undefined
               }
               aria-label={es ? 'Emisora y calidad de audio' : 'Station and audio quality'}
               aria-expanded={stationHubOpen}
               title={es ? 'Emisora · Audio · Calidad' : 'Station · Audio · Quality'}
             >
-              <StationStarsIcon className={`w-[18px] h-[18px] shrink-0 ${stationLoading ? 'animate-spin' : ''}`} />
+              <StationStarsIcon className="w-[22px] h-[22px] shrink-0" />
               <span className="text-[11.5px] font-semibold tracking-wide whitespace-nowrap">
                 Radio
               </span>
@@ -2427,7 +2431,7 @@ export const FullPlayerDrawer: React.FC<FullPlayerDrawerProps> = ({
                     className="w-full min-h-[42px] px-3.5 rounded-2xl text-xs font-bold text-zinc-950 flex items-center justify-center gap-2 transition-transform active:scale-[0.98] disabled:opacity-60"
                     style={{ backgroundColor: accentColor }}
                   >
-                    <StationStarsIcon className={`w-4 h-4 ${stationLoading ? 'animate-spin' : ''}`} />
+                    <StationStarsIcon className="w-4 h-4" />
                     <span>
                       {stationLoading
                         ? es ? 'Iniciando emisora…' : 'Starting station…'
@@ -2623,7 +2627,7 @@ export const FullPlayerDrawer: React.FC<FullPlayerDrawerProps> = ({
                 className="w-full min-h-[48px] px-4 rounded-2xl font-semibold text-sm text-zinc-950 flex items-center justify-center gap-2.5 shadow-lg transition-transform active:scale-[0.98] disabled:opacity-60"
                 style={{ backgroundColor: accentColor }}
               >
-                <StationStarsIcon className={`w-4 h-4 ${stationLoading ? 'animate-spin' : ''}`} />
+                <StationStarsIcon className="w-4 h-4" />
                 <span>
                   {stationLoading
                     ? es
@@ -3000,7 +3004,7 @@ export const FullPlayerDrawer: React.FC<FullPlayerDrawerProps> = ({
             <div className="absolute inset-0 flex flex-col justify-between pointer-events-none">
               {/* Top Gradient Scrim & Bar */}
               <div
-                className="pointer-events-auto bg-gradient-to-b from-black/80 via-black/40 to-transparent px-3 sm:px-5 pt-[max(0.75rem,var(--safe-top))] pb-8"
+                className="pointer-events-auto bg-transparent px-3 sm:px-5 pt-[max(0.75rem,var(--safe-top))] pb-8"
                 onClick={(e) => e.stopPropagation()}
               >
                 <div className="flex items-center gap-2">

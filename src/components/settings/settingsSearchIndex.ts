@@ -1528,7 +1528,7 @@ export function buildSettingsSearchEntries(ctx: BuildSettingsSearchContext): Set
       id: 'acc_app_info',
       group: 'accounts_library',
       title: es ? 'Android APK y servidor' : 'Android APK & server',
-      detail: ctx.apkRuntime ? 'APK Native · v2.0.9' : 'Version 2.0.9',
+      detail: ctx.apkRuntime ? 'APK Native · v2.1.2' : 'Version 2.1.2',
       breadcrumb: bc.appInfo,
       keywords: 'android apk servidor url api version bateria optimizacion informacion app video camara microfono permisos debug pip imagen sobre imagen superposicion overlay ventana flotante',
       targetSubpage: 'app_info',

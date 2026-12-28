@@ -563,11 +563,11 @@ export const SearchView: React.FC<SearchViewProps> = ({
           <button
             type="button"
             onClick={() => onOpenCollection({ kind: 'favorites' })}
-            className="w-11 h-11 rounded-full bg-white/[0.07] hover:bg-white/[0.14] border border-white/[0.10] flex items-center justify-center shrink-0 transition-all active:scale-95"
+            className="w-11 h-11 rounded-full bg-transparent border-0 flex items-center justify-center shrink-0 transition-transform active:scale-95"
             aria-label={translate(lang, 'favorites')}
             title={translate(lang, 'favorites')}
           >
-            <LikeStarsIcon className="w-[21px] h-[21px] text-zinc-200" strokeWidth={2} />
+            <LikeStarsIcon className="w-[26px] h-[26px] text-zinc-200" strokeWidth={2} />
           </button>
 
           <button

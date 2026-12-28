@@ -4,7 +4,6 @@ import {
   BellRing,
   Bookmark,
   CalendarClock,
-  Cast,
   ChevronRight,
   Copy,
   Disc3,
@@ -25,6 +24,7 @@ import {
   Shuffle,
   Sparkles,
   Trash2,
+  User,
   X,
 } from 'lucide-react';
 import { CoverArt } from './CoverArt';
@@ -32,6 +32,7 @@ import { LikeStarsIcon } from './LikeStarsIcon';
 import { SlidingArtistText } from './SlidingArtistText';
 import { StationStarsIcon } from './StationStarsIcon';
 import { MelodicBrandMark } from './MelodicBrandMark';
+import { SettingsHexIcon } from './NavIcons';
 import { SmartMixModal } from './SmartMixModal';
 import { COVER_ARTWORKS } from '../data/catalog';
 import { formatTime, resolveTrackCover, upgradeCoverUrl } from '../lib/importers';
@@ -110,6 +111,9 @@ interface HomeViewProps {
   onAddTracksToQueue?: (tracks: Track[]) => void;
   onPlayNextTracks?: (tracks: Track[]) => void;
   onOpenStreaming?: () => void;
+  onOpenYtmLogin?: () => void;
+  ytmConnected?: boolean;
+  ytmAvatar?: string;
   refreshTick?: number;
 }
 
@@ -213,11 +217,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onAddTracksToQueue,
   onPlayNextTracks,
   onOpenStreaming,
+  onOpenYtmLogin,
+  ytmConnected = false,
+  ytmAvatar,
   refreshTick = 0,
 }) => {
   const es = resolveLanguage(lang) === 'es';
   const [selectedGenre, setSelectedGenre] = useState<string>('all');
-  const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
   const [smartMixOpen, setSmartMixOpen] = useState(false);
   const [collectionMenu, setCollectionMenu] = useState<{
     kind: 'mix' | 'sub';
@@ -244,7 +250,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
     window.addEventListener(LIBRARY_LABELS_EVENT, sync);
     return () => window.removeEventListener(LIBRARY_LABELS_EVENT, sync);
   }, []);
-  const headerMenuRef = useRef<HTMLDivElement | null>(null);
   const heroCarouselRef = useRef<HTMLDivElement | null>(null);
   const railRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const [activeReleaseIdx, setActiveReleaseIdx] = useState(0);
@@ -293,22 +298,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
         : 'Song list copied to clipboard'
     );
   };
-
-  useEffect(() => {
-    if (!headerMenuOpen) return;
-    const onOutside = (e: MouseEvent | TouchEvent) => {
-      const target = e.target as Node;
-      if (headerMenuRef.current && !headerMenuRef.current.contains(target)) {
-        setHeaderMenuOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', onOutside);
-    document.addEventListener('touchstart', onOutside, { passive: true });
-    return () => {
-      document.removeEventListener('mousedown', onOutside);
-      document.removeEventListener('touchstart', onOutside);
-    };
-  }, [headerMenuOpen]);
 
   const isLocalTrack = (t: Track) =>
     t.platform === 'local' || t.src.startsWith('offline://') || t.src.startsWith('blob:');
@@ -1364,18 +1353,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
     <div className="space-y-4 sm:space-y-6 pb-8 min-w-0 max-w-full">
       {/* Full-Bleed Single Release Hero reaching top edge; Melodic logo top-left & 3-dots + Equalizer top-right */}
       <div className="relative -mx-4 sm:-mx-8 overflow-x-clip">
-        {/* Subtle whitish pearlescent top header fade */}
-        <div
-          className="absolute top-0 inset-x-0 z-20 h-28 pointer-events-none"
-          style={{
-            background:
-              'linear-gradient(180deg, rgba(255,255,255,0.22) 0%, rgba(244,247,255,0.10) 40%, transparent 100%)',
-          }}
-          aria-hidden="true"
-        />
-
         {/* Floating Top-Left Brand Logo & Wordmark */}
-        <div className="absolute top-[max(0.9rem,calc(var(--safe-top)+0.55rem))] left-4 sm:left-8 z-30 pointer-events-none flex items-center gap-2.5 drop-shadow-[0_2px_14px_rgba(0,0,0,0.85)]">
+        <div className="absolute top-[max(0.9rem,calc(var(--safe-top)+0.55rem))] left-4 sm:left-8 z-30 pointer-events-none flex items-center gap-2.5">
           <span className="melodic-vinyl-badge w-10 h-10">
             <span className="melodic-vinyl-ring" aria-hidden="true" />
             <span className="melodic-vinyl-inner flex items-center justify-center">
@@ -1387,322 +1366,64 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </span>
         </div>
 
-        {/* Minimal floating top-right Star Like + Options buttons */}
-        <div
-          ref={headerMenuRef}
-          className="absolute top-[max(0.85rem,calc(var(--safe-top)+0.5rem))] right-3.5 sm:right-6 z-30"
-        >
-          {(() => {
-            const heroActionTrack =
-              resolvedPlayingTrack ||
-              artistNewReleases[Math.min(activeReleaseIdx, Math.max(0, artistNewReleases.length - 1))] ||
-              featuredStationTrack;
-            const heroLiked = heroActionTrack ? likedTrackIds.has(heroActionTrack.id) : false;
-            return (
-              <div className="flex items-center gap-2">
-                {heroActionTrack && onToggleLike && (
-                  <button
-                    type="button"
-                    onClick={() => onToggleLike(heroActionTrack)}
-                    className="mix-neon-card !rounded-full w-9 h-9 flex items-center justify-center text-white transition-all active:scale-95"
-                    style={{ ['--mix-delay' as string]: '-0.6s' }}
-                    aria-label={translate(lang, 'favorites')}
-                    aria-pressed={heroLiked}
-                    title={`${translate(lang, 'favorites')} · ${heroActionTrack.title}`}
-                  >
-                    <span className="mix-neon-border-layer" aria-hidden="true">
-                      <span className="mix-neon-ring" />
-                    </span>
-                    <LikeStarsIcon
-                      className="relative z-[1] w-[18px] h-[18px]"
-                      filled={heroLiked}
-                      style={
-                        heroLiked
-                          ? { color: accentColor, filter: `drop-shadow(0 0 8px ${accentColor}88)` }
-                          : undefined
-                      }
-                    />
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => setHeaderMenuOpen((v) => !v)}
-                  className="mix-neon-card !rounded-full w-9 h-9 flex items-center justify-center text-white transition-all"
-                  style={{ ['--mix-delay' as string]: '-1.2s' }}
-                  aria-label={es ? 'Opciones' : 'Options'}
-                  aria-expanded={headerMenuOpen}
-                  title={es ? 'Opciones' : 'Options'}
-                >
-                  <span className="mix-neon-border-layer" aria-hidden="true">
-                    <span className="mix-neon-ring" />
-                  </span>
-                  <MoreVertical className="relative z-[1] w-[18px] h-[18px] mix-neon-icon" strokeWidth={2} />
-                </button>
-              </div>
-            );
-          })()}
-
-          {headerMenuOpen && (
-            <div className="absolute right-0 mt-2 w-68 max-h-[75vh] overflow-y-auto rounded-2xl bg-zinc-950/95 backdrop-blur-xl border border-white/15 shadow-2xl p-1.5 space-y-0.5 z-40">
-              {/* Source filter (Todo / Local / Red) */}
-              <div className="px-1.5 pt-1 pb-2 mb-1 border-b border-white/10">
-                <div
-                  className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-white/[0.06] border border-white/10"
-                  role="group"
-                  aria-label="Source filter"
-                >
-                  {(
-                    [
-                      ['all', translate(lang, 'all')],
-                      ['local', translate(lang, 'local')],
-                      ['network', translate(lang, 'network')],
-                    ] as const
-                  ).map(([id, label]) => {
-                    const active = sourceFilter === id;
-                    return (
-                      <button
-                        key={id}
-                        type="button"
-                        onClick={() => onChangeSourceFilter(id)}
-                        className={`min-h-[30px] px-2 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                          active ? 'bg-white text-black' : 'text-zinc-300 hover:text-white'
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Genre chips inside menu */}
-              {availableGenres.length > 0 && (
-                <div className="px-1.5 pt-1 pb-2 mb-1 border-b border-white/10">
-                  <div className="flex flex-wrap gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setSelectedGenre('all')}
-                      className={`min-h-[28px] px-2.5 rounded-lg text-[11px] font-semibold border transition-colors ${
-                        selectedGenre === 'all'
-                          ? 'bg-white text-black border-white'
-                          : 'bg-white/[0.05] text-zinc-300 border-white/10 hover:text-white'
-                      }`}
-                    >
-                      {translate(lang, 'all')}
-                    </button>
-                    {availableGenres.map((genre) => {
-                      const active = selectedGenre === genre;
-                      return (
-                        <button
-                          key={genre}
-                          type="button"
-                          onClick={() => setSelectedGenre(active ? 'all' : genre)}
-                          className={`min-h-[28px] px-2.5 rounded-lg text-[11px] font-semibold border transition-colors ${
-                            active
-                              ? 'text-black border-transparent'
-                              : 'bg-white/[0.05] text-zinc-300 border-white/10 hover:text-white'
-                          }`}
-                          style={active ? { backgroundColor: accentColor } : undefined}
-                        >
-                          {genre}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
+        {/* Top-Right Header: ONLY YouTube Music login & Settings */}
+        <div className="absolute top-[max(0.85rem,calc(var(--safe-top)+0.5rem))] right-3.5 sm:right-6 z-30 flex items-center gap-2">
+          {onOpenYtmLogin && (
+            <button
+              type="button"
+              onClick={onOpenYtmLogin}
+              className="relative w-10 h-10 rounded-full bg-transparent border-[1.5px] flex items-center justify-center transition-transform active:scale-95 overflow-hidden"
+              style={{ borderColor: accentColor, color: accentColor }}
+              aria-label={
+                ytmConnected
+                  ? es
+                    ? 'Cuenta de YouTube Music'
+                    : 'YouTube Music account'
+                  : es
+                  ? 'Iniciar sesión con YouTube Music'
+                  : 'Sign in with YouTube Music'
+              }
+              title={
+                ytmConnected
+                  ? es
+                    ? 'YouTube Music conectado'
+                    : 'YouTube Music connected'
+                  : es
+                  ? 'Iniciar sesión con YouTube Music'
+                  : 'Sign in with YouTube Music'
+              }
+            >
+              {ytmConnected && ytmAvatar ? (
+                <img
+                  src={ytmAvatar}
+                  alt="YouTube Music"
+                  className="w-full h-full object-cover"
+                  referrerPolicy="no-referrer"
+                />
+              ) : (
+                <User className="w-[19px] h-[19px]" strokeWidth={2} />
               )}
-
-              {/* Primary Navigation Actions */}
-              {featuredStationTrack && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setHeaderMenuOpen(false);
-                      onStartRadio(featuredStationTrack);
-                    }}
-                    className="w-full px-3 py-2.5 rounded-xl hover:bg-white/10 text-xs font-semibold text-white flex items-center gap-2.5 text-left transition-colors"
-                  >
-                    <StationStarsIcon className="w-4 h-4 shrink-0" style={{ color: accentColor }} />
-                    <span className="truncate">{translate(lang, 'startRadio')}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setHeaderMenuOpen(false);
-                      if (onShuffleAllArtists) {
-                        onShuffleAllArtists();
-                      } else if (artistNewReleases.length > 0) {
-                        const shuffled = [...artistNewReleases].sort(() => Math.random() - 0.5);
-                        onPlayQueue(shuffled, 0);
-                      }
-                    }}
-                    className="w-full px-3 py-2.5 rounded-xl hover:bg-white/10 text-xs font-medium text-white flex items-center gap-2.5 text-left transition-colors"
-                  >
-                    <Shuffle className="w-4 h-4 shrink-0 text-zinc-300" />
-                    <span className="truncate">{es ? 'Reproducción aleatoria' : 'Shuffle'}</span>
-                  </button>
-
-                  {onPlayNextTracks && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const target = artistNewReleases[activeReleaseIdx] || featuredStationTrack;
-                        setHeaderMenuOpen(false);
-                        onPlayNextTracks([target]);
-                      }}
-                      className="w-full px-3 py-2.5 rounded-xl hover:bg-white/10 text-xs font-medium text-white flex items-center gap-2.5 text-left transition-colors"
-                    >
-                      <ListEnd className="w-4 h-4 shrink-0 text-zinc-300" />
-                      <span className="truncate">{translate(lang, 'playNext')}</span>
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const target = artistNewReleases[activeReleaseIdx] || featuredStationTrack;
-                      setHeaderMenuOpen(false);
-                      onOpenContext(target);
-                    }}
-                    className="w-full px-3 py-2.5 rounded-xl hover:bg-white/10 text-xs font-medium text-white flex items-center gap-2.5 text-left transition-colors"
-                  >
-                    <ListPlus className="w-4 h-4 shrink-0 text-zinc-300" />
-                    <span className="truncate">{es ? 'Opciones del lanzamiento' : 'Release options'}</span>
-                  </button>
-                </>
+              {ytmConnected && (
+                <span
+                  className="w-2.5 h-2.5 rounded-full absolute bottom-0.5 right-0.5 ring-2 ring-black"
+                  style={{ backgroundColor: accentColor }}
+                  aria-hidden="true"
+                />
               )}
+            </button>
+          )}
 
-              <button
-                type="button"
-                onClick={() => {
-                  setHeaderMenuOpen(false);
-                  onSeeAllLibrary('subscriptions');
-                }}
-                className="w-full px-3 py-2.5 rounded-xl hover:bg-white/10 text-xs font-semibold text-white flex items-center gap-2.5 text-left transition-colors"
-              >
-                {subscriptions.length > 0 ? (
-                  <BellRing className="w-4 h-4 shrink-0" style={{ color: accentColor }} />
-                ) : (
-                  <Bell className="w-4 h-4 shrink-0 text-zinc-300" />
-                )}
-                <span className="truncate">{es ? 'Suscripciones' : 'Subscriptions'}</span>
-              </button>
-
-              {(onUploadHomeHeader || onUploadHomeHero || onUploadCustomBg || homeHeaderImage || homeHeroImage || customBgActive) && (
-                <div className="pt-1 mt-1 border-t border-white/10 space-y-0.5">
-                  {onUploadHomeHeader && (
-                    <label className="w-full px-3 py-2.5 rounded-xl hover:bg-white/10 text-xs font-medium text-white flex items-center gap-2.5 cursor-pointer transition-colors">
-                      <ImagePlus className="w-4 h-4 shrink-0" style={{ color: accentColor }} />
-                      <span className="truncate">
-                        {es ? 'Cambiar imagen / GIF cabecera' : 'Change header image / GIF'}
-                      </span>
-                      <input
-                        type="file"
-                        accept="image/*,.gif,.webp,.png,.jpg,.jpeg"
-                        className="hidden"
-                        onChange={(e) => {
-                          const file = e.target.files?.[0];
-                          e.target.value = '';
-                          setHeaderMenuOpen(false);
-                          if (file) onUploadHomeHeader(file);
-                        }}
-                      />
-                    </label>
-                  )}
-
-                  {onUploadHomeHero && (
-                    <label className="w-full px-3 py-2.5 rounded-xl hover:bg-white/10 text-xs font-medium text-white flex items-center gap-2.5 cursor-pointer transition-colors">
-                      <ImagePlus className="w-4 h-4 shrink-0" style={{ color: accentColor }} />
-                      <span className="truncate">
-                        {es ? 'Cambiar imagen / GIF principal' : 'Change home image / GIF'}
-                      </span>
-                      <input
-                        type="file"
-                        accept="image/*,.gif,.webp,.png,.jpg,.jpeg"
-                        className="hidden"
-                        onChange={(e) => {
-                          const file = e.target.files?.[0];
-                          e.target.value = '';
-                          setHeaderMenuOpen(false);
-                          if (file) onUploadHomeHero(file);
-                        }}
-                      />
-                    </label>
-                  )}
-
-                  {onUploadCustomBg && (
-                    <label className="w-full px-3 py-2.5 rounded-xl hover:bg-white/10 text-xs font-medium text-white flex items-center gap-2.5 cursor-pointer transition-colors">
-                      <ImagePlus className="w-4 h-4 shrink-0 text-zinc-300" />
-                      <span className="truncate">
-                        {es ? 'Subir fondo de pantalla amplio' : 'Upload full screen wallpaper'}
-                      </span>
-                      <input
-                        type="file"
-                        accept="image/*,.gif,.webp,.png,.jpg,.jpeg"
-                        className="hidden"
-                        onChange={(e) => {
-                          const file = e.target.files?.[0];
-                          e.target.value = '';
-                          setHeaderMenuOpen(false);
-                          if (file) onUploadCustomBg(file);
-                        }}
-                      />
-                    </label>
-                  )}
-
-                  {homeHeaderImage && onClearHomeHeader && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setHeaderMenuOpen(false);
-                        onClearHomeHeader();
-                      }}
-                      className="w-full px-3 py-2.5 rounded-xl hover:bg-rose-500/15 text-xs font-medium text-rose-300 flex items-center gap-2.5 text-left transition-colors"
-                    >
-                      <Trash2 className="w-4 h-4 shrink-0" />
-                      <span className="truncate">
-                        {es ? 'Quitar imagen / GIF cabecera' : 'Remove header image / GIF'}
-                      </span>
-                    </button>
-                  )}
-
-                  {homeHeroImage && onResetHomeHero && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setHeaderMenuOpen(false);
-                        onResetHomeHero();
-                      }}
-                      className="w-full px-3 py-2.5 rounded-xl hover:bg-white/10 text-xs font-medium text-zinc-300 flex items-center gap-2.5 text-left transition-colors"
-                    >
-                      <RotateCcw className="w-4 h-4 shrink-0 text-zinc-400" />
-                      <span className="truncate">
-                        {es ? 'Restaurar carátula dinámica' : 'Restore dynamic cover'}
-                      </span>
-                    </button>
-                  )}
-
-                  {customBgActive && onClearCustomBg && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setHeaderMenuOpen(false);
-                        onClearCustomBg();
-                      }}
-                      className="w-full px-3 py-2.5 rounded-xl hover:bg-rose-500/15 text-xs font-medium text-rose-300 flex items-center gap-2.5 text-left transition-colors"
-                    >
-                      <Trash2 className="w-4 h-4 shrink-0" />
-                      <span className="truncate">
-                        {es ? 'Quitar fondo de pantalla' : 'Remove wallpaper'}
-                      </span>
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
+          {onOpenSettings && (
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="w-10 h-10 rounded-full bg-transparent border-[1.5px] flex items-center justify-center transition-transform active:scale-95"
+              style={{ borderColor: accentColor, color: accentColor }}
+              aria-label={translate(lang, 'settings')}
+              title={translate(lang, 'settings')}
+            >
+              <SettingsHexIcon className="w-[20px] h-[20px]" />
+            </button>
           )}
         </div>
 
@@ -1710,7 +1431,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         {!usePreviousUi ? (
           <section className="relative z-10 w-full">
             {youtubeActive ? (
-              <div className="relative flex items-center justify-center w-full pt-safe-top bg-black shadow-2xl">
+              <div className="relative flex items-center justify-center w-full pt-safe-top bg-black">
                 <div
                   id="melodic-yt-home-target"
                   className="w-full max-w-[640px] min-h-[220px] aspect-video bg-black"
@@ -1754,14 +1475,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
                       className="relative w-full min-w-full shrink-0 snap-center h-[clamp(318px,52dvh,490px)] sm:h-[525px] overflow-hidden bg-transparent cursor-pointer select-none"
                       style={{ touchAction: 'pan-x pan-y' }}
                     >
-                      {/* Masked cover artwork dissolves smoothly at both top and bottom edges */}
+                      {/* Masked cover artwork dissolves smoothly at bottom edge only (no top header shadow) */}
                       <div
                         className="absolute inset-0 pointer-events-none"
                         style={{
                           WebkitMaskImage:
-                            'linear-gradient(to bottom, rgba(0,0,0,0.08) 0%, rgba(0,0,0,0.52) 9%, #000 20%, #000 50%, rgba(0,0,0,0.88) 60%, rgba(0,0,0,0.62) 72%, rgba(0,0,0,0.34) 83%, rgba(0,0,0,0.12) 92%, rgba(0,0,0,0.03) 97%, transparent 100%)',
+                            'linear-gradient(to bottom, #000 0%, #000 50%, rgba(0,0,0,0.88) 60%, rgba(0,0,0,0.62) 72%, rgba(0,0,0,0.34) 83%, rgba(0,0,0,0.12) 92%, rgba(0,0,0,0.03) 97%, transparent 100%)',
                           maskImage:
-                            'linear-gradient(to bottom, rgba(0,0,0,0.08) 0%, rgba(0,0,0,0.52) 9%, #000 20%, #000 50%, rgba(0,0,0,0.88) 60%, rgba(0,0,0,0.62) 72%, rgba(0,0,0,0.34) 83%, rgba(0,0,0,0.12) 92%, rgba(0,0,0,0.03) 97%, transparent 100%)',
+                            'linear-gradient(to bottom, #000 0%, #000 50%, rgba(0,0,0,0.88) 60%, rgba(0,0,0,0.62) 72%, rgba(0,0,0,0.34) 83%, rgba(0,0,0,0.12) 92%, rgba(0,0,0,0.03) 97%, transparent 100%)',
                         }}
                       >
                         <CoverArt
@@ -1773,16 +1494,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
                         />
                       </div>
 
-                      {/* Soft frosted whitish top edge gradient */}
-                      <div
-                        className="absolute inset-x-0 top-0 h-32 backdrop-blur-[3px] pointer-events-none"
-                        style={{
-                          background:
-                            'linear-gradient(to bottom, rgba(255,255,255,0.28) 0%, rgba(248,250,255,0.14) 44%, transparent 100%)',
-                          WebkitMaskImage: 'linear-gradient(to bottom, #000 0%, #000 48%, transparent 100%)',
-                          maskImage: 'linear-gradient(to bottom, #000 0%, #000 48%, transparent 100%)',
-                        }}
-                      />
                       {/* Elongated bell-feathered bottom blur: builds gently from poquito to peak, then feathers cleanly out */}
                       <div
                         className="absolute inset-x-0 bottom-0 h-[74%] backdrop-blur-[6px] pointer-events-none"
@@ -1932,8 +1643,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
       {/* Quick Accent Action Toolbar + 3 Solid Mix Tiles matching reference proportions */}
       <section className="!mt-2.5 sm:!mt-3.5 space-y-1.5">
-        {/* 3-icon accent toolbar matching reference */}
-        <div className="grid grid-cols-3 items-center justify-items-center">
+        {/* 2-icon accent toolbar */}
+        <div className="grid grid-cols-2 items-center justify-items-center">
           <button
             type="button"
             onClick={handleCycleSourceFilter}
@@ -1964,24 +1675,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
             title={es ? 'Reproducir cola aleatoria' : 'Play shuffled queue'}
           >
             <ListMusic className="w-[18px] h-[18px]" strokeWidth={1.85} style={{ color: accentColor }} />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              if (onOpenStreaming) {
-                onOpenStreaming();
-              } else if (activeOrFeaturedTrack) {
-                onStartRadio(activeOrFeaturedTrack);
-              } else {
-                onOpenEq?.();
-              }
-            }}
-            className="min-w-[44px] min-h-[32px] rounded-xl flex items-center justify-center hover:bg-white/[0.06] active:scale-95 transition-all"
-            aria-label={es ? 'Radios y streaming' : 'Radio & streaming'}
-            title={es ? 'Radios y streaming' : 'Radio & streaming'}
-          >
-            <Cast className="w-[18px] h-[18px]" strokeWidth={1.85} style={{ color: accentColor }} />
           </button>
         </div>
 

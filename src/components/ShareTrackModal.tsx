@@ -816,7 +816,7 @@ export const ShareTrackModal: React.FC<ShareTrackModalProps> = ({
             />
           ) : (
             <div className="flex items-center gap-3 w-full py-2 px-1">
-              <CoverArt track={track} alt={track.title} className="w-16 h-16 shrink-0" rounded="rounded-xl" />
+              <CoverArt track={track} alt={track.title} className="w-16 h-16 shrink-0" rounded="rounded-xl" zoom={false} />
               <div className="min-w-0 flex-1">
                 <p className="text-sm font-bold text-white truncate">{track.title}</p>
                 <p className="text-xs text-zinc-400 truncate mt-0.5">{track.artist}</p>

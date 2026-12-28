@@ -634,12 +634,23 @@ class MelodicAudioEngine {
   private splitterNode: ChannelSplitterNode | null = null;
   private mergerNode: ChannelMergerNode | null = null;
   private soxFilterNode: BiquadFilterNode | null = null;
+  private dolbyLowNode: BiquadFilterNode | null = null;
+  private dolbyHighNode: BiquadFilterNode | null = null;
+  private spatialSplitterNode: ChannelSplitterNode | null = null;
+  private spatialMergerNode: ChannelMergerNode | null = null;
+  private spatialDirectL: GainNode | null = null;
+  private spatialDirectR: GainNode | null = null;
+  private spatialCrossLtoR: GainNode | null = null;
+  private spatialCrossRtoL: GainNode | null = null;
   private limiterNode: DynamicsCompressorNode | null = null;
   private analyser: AnalyserNode | null = null;
   private freqBuffer: Uint8Array | null = null;
   private webAudioFailed = false;
   private monoPlayback = false;
   private stereoSwap = false;
+  private dolbyAtmosEnabled = true;
+  private spatialAudio3dEnabled = true;
+  private loudnessNormEnabled = false;
   private soxCutoffRatio = 57;
   private preferredDriver: 'webaudio' | 'html5' | 'direct' = 'webaudio';
   private focusDucked = false;
@@ -743,6 +754,20 @@ class MelodicAudioEngine {
       this.customGains = normalizeEqGains(savedGains, this.currentPreset);
     } catch {
       this.customGains = [...EQ_PRESETS[this.currentPreset]];
+    }
+    try {
+      const uiRaw = JSON.parse(safeGetStorage('melodic_interface_prefs') || '{}') as {
+        dolbyAtmos?: boolean;
+        spatialAudio3d?: boolean;
+        loudnessNormalization?: boolean;
+      };
+      this.dolbyAtmosEnabled = uiRaw.dolbyAtmos ?? true;
+      this.spatialAudio3dEnabled = uiRaw.spatialAudio3d ?? true;
+      this.loudnessNormEnabled = Boolean(uiRaw.loudnessNormalization ?? safeGetStorage('melodic_norm') === '1');
+    } catch {
+      this.dolbyAtmosEnabled = true;
+      this.spatialAudio3dEnabled = true;
+      this.loudnessNormEnabled = safeGetStorage('melodic_norm') === '1';
     }
 
     this.bindHtmlAudioEvents();
@@ -2662,6 +2687,25 @@ class MelodicAudioEngine {
       this.soxFilterNode.type = 'lowpass';
       this.soxFilterNode.Q.value = 0.707;
 
+      // Dolby Atmos acoustic contour shelves (warm sub-bass + airy brilliance)
+      this.dolbyLowNode = this.audioCtx.createBiquadFilter();
+      this.dolbyLowNode.type = 'lowshelf';
+      this.dolbyLowNode.frequency.value = 82;
+      this.dolbyLowNode.gain.value = 0;
+
+      this.dolbyHighNode = this.audioCtx.createBiquadFilter();
+      this.dolbyHighNode.type = 'highshelf';
+      this.dolbyHighNode.frequency.value = 11000;
+      this.dolbyHighNode.gain.value = 0;
+
+      // Phase-coherent Mid/Side 3D stereo widener (100% mono-compatible, zero comb-filtering)
+      this.spatialSplitterNode = this.audioCtx.createChannelSplitter(2);
+      this.spatialMergerNode = this.audioCtx.createChannelMerger(2);
+      this.spatialDirectL = this.audioCtx.createGain();
+      this.spatialDirectR = this.audioCtx.createGain();
+      this.spatialCrossLtoR = this.audioCtx.createGain();
+      this.spatialCrossRtoL = this.audioCtx.createGain();
+
       this.limiterNode = this.audioCtx.createDynamicsCompressor();
       this.limiterNode.threshold.value = -0.5;
       this.limiterNode.knee.value = 1.5;
@@ -2683,10 +2727,24 @@ class MelodicAudioEngine {
       }
       prev.connect(this.stereoBusNode);
       this.applyChannelRouting();
-      this.soxFilterNode.connect(this.limiterNode);
+      this.soxFilterNode.connect(this.dolbyLowNode);
+      this.dolbyLowNode.connect(this.dolbyHighNode);
+      this.dolbyHighNode.connect(this.spatialSplitterNode);
+      this.spatialSplitterNode.connect(this.spatialDirectL, 0);
+      this.spatialSplitterNode.connect(this.spatialDirectR, 1);
+      this.spatialSplitterNode.connect(this.spatialCrossLtoR, 0);
+      this.spatialSplitterNode.connect(this.spatialCrossRtoL, 1);
+      this.spatialDirectL.connect(this.spatialMergerNode, 0, 0);
+      this.spatialCrossRtoL.connect(this.spatialMergerNode, 0, 0);
+      this.spatialDirectR.connect(this.spatialMergerNode, 0, 1);
+      this.spatialCrossLtoR.connect(this.spatialMergerNode, 0, 1);
+      this.spatialMergerNode.connect(this.limiterNode);
       this.limiterNode.connect(this.analyser);
       this.analyser.connect(this.audioCtx.destination);
       this.applySoxFilter();
+      this.applyDolbyAtmos();
+      this.applySpatial3d();
+      this.applyLimiterSettings();
     } catch {
       this.webAudioFailed = true;
     }
@@ -2736,11 +2794,61 @@ class MelodicAudioEngine {
     this.soxFilterNode.frequency.value = cutoffHz;
   }
 
+  private applyDolbyAtmos() {
+    if (!this.dolbyLowNode || !this.dolbyHighNode || !this.audioCtx) return;
+    const now = this.audioCtx.currentTime;
+    const lowGain = this.dolbyAtmosEnabled ? 2.8 : 0;
+    const highGain = this.dolbyAtmosEnabled ? 2.4 : 0;
+    this.dolbyLowNode.gain.setTargetAtTime(lowGain, now, 0.04);
+    this.dolbyHighNode.gain.setTargetAtTime(highGain, now, 0.04);
+  }
+
+  private applySpatial3d() {
+    if (
+      !this.spatialDirectL ||
+      !this.spatialDirectR ||
+      !this.spatialCrossLtoR ||
+      !this.spatialCrossRtoL ||
+      !this.audioCtx
+    ) {
+      return;
+    }
+    const now = this.audioCtx.currentTime;
+    const width = this.monoPlayback ? 1.0 : this.spatialAudio3dEnabled ? 1.48 : 1.0;
+    const direct = 0.5 + 0.5 * width;
+    const cross = 0.5 - 0.5 * width;
+    this.spatialDirectL.gain.setTargetAtTime(direct, now, 0.04);
+    this.spatialDirectR.gain.setTargetAtTime(direct, now, 0.04);
+    this.spatialCrossLtoR.gain.setTargetAtTime(cross, now, 0.04);
+    this.spatialCrossRtoL.gain.setTargetAtTime(cross, now, 0.04);
+  }
+
+  private applyLimiterSettings() {
+    if (!this.limiterNode || !this.audioCtx) return;
+    const now = this.audioCtx.currentTime;
+    if (this.loudnessNormEnabled) {
+      this.limiterNode.threshold.setTargetAtTime(-14, now, 0.05);
+      this.limiterNode.knee.setTargetAtTime(12, now, 0.05);
+      this.limiterNode.ratio.setTargetAtTime(3.5, now, 0.05);
+      this.limiterNode.attack.setTargetAtTime(0.015, now, 0.05);
+      this.limiterNode.release.setTargetAtTime(0.22, now, 0.05);
+    } else {
+      this.limiterNode.threshold.setTargetAtTime(-0.5, now, 0.05);
+      this.limiterNode.knee.setTargetAtTime(1.5, now, 0.05);
+      this.limiterNode.ratio.setTargetAtTime(16, now, 0.05);
+      this.limiterNode.attack.setTargetAtTime(0.002, now, 0.05);
+      this.limiterNode.release.setTargetAtTime(0.08, now, 0.05);
+    }
+  }
+
   public setDspOptions(opts: {
     monoPlayback?: boolean;
     stereoSwap?: boolean;
     soxCutoffRatio?: number;
     audioDriver?: 'webaudio' | 'html5' | 'direct';
+    dolbyAtmos?: boolean;
+    spatialAudio3d?: boolean;
+    loudnessNormalization?: boolean;
   }) {
     let routingChanged = false;
     if (typeof opts.monoPlayback === 'boolean' && opts.monoPlayback !== this.monoPlayback) {
@@ -2755,12 +2863,33 @@ class MelodicAudioEngine {
       this.soxCutoffRatio = opts.soxCutoffRatio;
       this.applySoxFilter();
     }
+    if (typeof opts.dolbyAtmos === 'boolean') {
+      this.dolbyAtmosEnabled = opts.dolbyAtmos;
+      this.applyDolbyAtmos();
+      if (opts.dolbyAtmos) this.activateWebAudioOnEqInteraction();
+    }
+    if (typeof opts.spatialAudio3d === 'boolean') {
+      this.spatialAudio3dEnabled = opts.spatialAudio3d;
+      this.applySpatial3d();
+      if (opts.spatialAudio3d) this.activateWebAudioOnEqInteraction();
+    }
+    if (typeof opts.loudnessNormalization === 'boolean') {
+      this.loudnessNormEnabled = opts.loudnessNormalization;
+      try {
+        localStorage.setItem('melodic_norm', opts.loudnessNormalization ? '1' : '0');
+      } catch {
+        // Ignore storage errors
+      }
+      this.applyLimiterSettings();
+      this.setVolume(this.volume);
+    }
     const prevDriver = this.preferredDriver;
     if (opts.audioDriver) {
       this.preferredDriver = opts.audioDriver;
     }
     if (routingChanged) {
       this.applyChannelRouting();
+      this.applySpatial3d();
     }
     if (opts.audioDriver && opts.audioDriver !== prevDriver && this.hasActiveSource() && !this.usingYtIframe && !this.nativeBgActive) {
       if (opts.audioDriver === 'html5' && !this.usingPlainAudio) {

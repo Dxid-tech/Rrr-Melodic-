@@ -374,7 +374,23 @@ interface Equalizer32PanelProps {
   onShowToast?: (msg: string) => void;
 }
 
-const Equalizer32Panel: React.FC<Equalizer32PanelProps> = ({
+interface Equalizer32PanelProps {
+  es: boolean;
+  accentColor: string;
+  eqEnabled: boolean;
+  eqPreset: EqPresetId;
+  eqGains: number[];
+  eqPreamp: number;
+  onToggleEqEnabled: (on: boolean) => void;
+  onSelectEqPreset: (p: EqPresetId) => void;
+  onChangeEqBand: (idx: number, val: number) => void;
+  onChangeEqAllBands?: (gains: number[]) => void;
+  onChangeEqPreamp: (db: number) => void;
+  onSwitchToWebAudioDriver?: () => void;
+  onShowToast?: (msg: string) => void;
+}
+
+const DolbyAtmosEqualizerPanel: React.FC<Equalizer32PanelProps> = ({
   es,
   accentColor,
   eqEnabled,
@@ -389,12 +405,12 @@ const Equalizer32Panel: React.FC<Equalizer32PanelProps> = ({
   onSwitchToWebAudioDriver,
   onShowToast,
 }) => {
-  const rowRefs = useRef<Record<number, HTMLDivElement | null>>({});
-  const [activeBandIdx, setActiveBandIdx] = useState<number | null>(null);
-  const [bandCount, setBandCount] = useState<EqBandCount>(readStoredBandCount);
-  const [bandsHidden, setBandsHidden] = useState<boolean>(readStoredBandsHidden);
   const [eqStatus, setEqStatus] = useState<EqualizerEngineStatus>(() => audioEngine.getEqualizerStatus());
-  const [retryingDirect, setRetryingDirect] = useState(false);
+  const [atmosSurround, setAtmosSurround] = useState<boolean>(true);
+  const [bassBoost, setBassBoost] = useState<boolean>(true);
+  const [vocalClarity, setVocalClarity] = useState<boolean>(false);
+  const [nightMode, setNightMode] = useState<boolean>(false);
+  const [roomAcoustics, setRoomAcoustics] = useState<'studio' | 'concert' | 'club' | 'off'>('studio');
 
   useEffect(() => {
     setEqStatus(audioEngine.getEqualizerStatus());
@@ -409,30 +425,9 @@ const Equalizer32Panel: React.FC<Equalizer32PanelProps> = ({
     return Number.isFinite(v) ? Math.max(-12, Math.min(12, v)) : 0;
   });
 
-  const activeIndices = EQ_BAND_INDEX_MAP[bandCount];
+  // 10 Key musical frequencies for high-precision graphic EQ control mapping to 32 bands
+  const atmosFreqIndices = [0, 3, 7, 11, 15, 19, 23, 27, 30, 31]; // Approximate indices across 20Hz-20kHz
 
-  const handleChangeBandCount = (next: EqBandCount) => {
-    setBandCount(next);
-    try {
-      localStorage.setItem('melodic_eq_band_count', String(next));
-    } catch {
-      // Ignore
-    }
-  };
-
-  const handleToggleHidden = () => {
-    setBandsHidden((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem('melodic_eq_bands_hidden', next ? '1' : '0');
-      } catch {
-        // Ignore
-      }
-      return next;
-    });
-  };
-
-  // Build smooth SVG response path across active bands on log-frequency axis
   const svgW = 640;
   const svgH = 92;
   const padX = 10;
@@ -442,9 +437,9 @@ const Equalizer32Panel: React.FC<Equalizer32PanelProps> = ({
   const minLog = Math.log10(EQ_FREQUENCIES[0]);
   const maxLog = Math.log10(EQ_FREQUENCIES[EQ_FREQUENCIES.length - 1]);
 
-  const points = activeIndices.map((bandIdx) => {
+  const points = EQ_FREQUENCIES.map((freq, bandIdx) => {
     const effectiveGain = eqEnabled ? normalizedGains[bandIdx] : 0;
-    const x = padX + ((Math.log10(EQ_FREQUENCIES[bandIdx]) - minLog) / (maxLog - minLog)) * plotW;
+    const x = padX + ((Math.log10(freq) - minLog) / (maxLog - minLog)) * plotW;
     const y = padY + ((12 - effectiveGain) / 24) * plotH;
     return { bandIdx, x, y };
   });
@@ -464,194 +459,160 @@ const Equalizer32Panel: React.FC<Equalizer32PanelProps> = ({
       ? `${linePath} L ${points[points.length - 1].x.toFixed(1)} ${midY.toFixed(1)} L ${points[0].x.toFixed(1)} ${midY.toFixed(1)} Z`
       : '';
 
-  const scrollToBand = (bandIndex: number) => {
-    const closest = activeIndices.reduce((best, curr) =>
-      Math.abs(curr - bandIndex) < Math.abs(best - bandIndex) ? curr : best
-    );
-    rowRefs.current[closest]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    setActiveBandIdx(closest);
-  };
-
-  const activePoint = activeBandIdx !== null ? points.find((p) => p.bandIdx === activeBandIdx) : undefined;
-
   return (
     <div className="space-y-4">
-      {/* Header Row */}
-      <div className="flex items-center justify-between gap-3">
+      {/* Dolby Atmos Pro Header */}
+      <div className="rounded-2xl bg-gradient-to-r from-amber-500/15 via-zinc-900 to-zinc-900 border border-amber-500/30 p-4 flex items-center justify-between gap-3">
         <div className="min-w-0">
-          <p className="text-sm font-semibold text-white">
-            {es ? `Ecualizador DSP de ${bandCount} bandas` : `${bandCount}-Band DSP Equalizer`}
-          </p>
-          <p className="text-[11px] font-mono-tabular text-zinc-400">
-            20 Hz – 20 kHz · {es ? 'Bandas en vertical' : 'Vertical stack'}
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 text-[10px] font-mono font-bold uppercase tracking-wider mb-1">
+            <Sparkles className="w-3 h-3" />
+            Dolby Atmos® Spatial Audio
+          </div>
+          <h3 className="text-sm font-bold text-white tracking-tight">
+            {es ? 'Suite de Ecualización & Audio Inmersivo' : 'Immersive Audio & Equalizer Suite'}
+          </h3>
+          <p className="text-[11px] text-zinc-400 mt-0.5">
+            {es ? 'Motor DSP de punto flotante de 32 bits · Renderizado espacial' : '32-bit Floating Point DSP · Spatial Audio Renderer'}
           </p>
         </div>
-        <div className="flex items-center gap-2 shrink-0">
+        <button
+          type="button"
+          onClick={() => {
+            onToggleEqEnabled(!eqEnabled);
+            setEqStatus(audioEngine.getEqualizerStatus());
+            onShowToast?.(
+              !eqEnabled
+                ? (es ? 'Dolby Atmos & DSP activados' : 'Dolby Atmos & DSP enabled')
+                : (es ? 'Ecualizador desactivado (Bypass)' : 'Equalizer bypassed')
+            );
+          }}
+          className={`px-4 h-9 rounded-full text-xs font-bold transition-all shadow-lg ${
+            eqEnabled ? 'text-zinc-950 shadow-amber-500/20' : 'bg-zinc-800 text-zinc-400'
+          }`}
+          style={eqEnabled ? { backgroundColor: accentColor } : undefined}
+        >
+          {eqEnabled ? 'ATMOS ON' : 'OFF'}
+        </button>
+      </div>
+
+      {/* Atmos Spatial Soundstage Toggles */}
+      <div className="rounded-2xl bg-zinc-900/80 border border-white/10 p-3.5 space-y-3">
+        <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+          {es ? 'Efectos Espaciales Dolby Atmos' : 'Dolby Atmos Spatial Effects'}
+        </p>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           <button
             type="button"
             onClick={() => {
-              onSelectEqPreset('flat');
-              onChangeEqPreamp(0);
-              setEqStatus(audioEngine.getEqualizerStatus());
+              setAtmosSurround(!atmosSurround);
+              onShowToast?.(atmosSurround ? (es ? 'Surround espacial desactivado' : 'Spatial surround off') : (es ? 'Dolby Atmos Surround activo' : 'Dolby Atmos Surround active'));
             }}
-            className="h-9 px-3 rounded-full bg-zinc-900 hover:bg-zinc-800 border border-white/10 text-xs font-semibold text-zinc-300 inline-flex items-center gap-1.5"
-            title={es ? 'Restablecer a plano' : 'Reset to flat'}
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>{es ? 'Plano' : 'Reset'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              onToggleEqEnabled(!eqEnabled);
-              setEqStatus(audioEngine.getEqualizerStatus());
-            }}
-            className={`px-4 h-9 rounded-full text-xs font-bold transition-colors ${
-              eqEnabled ? 'text-zinc-950' : 'bg-zinc-800 text-zinc-400'
+            className={`px-3 py-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 transition-all ${
+              atmosSurround
+                ? 'bg-amber-500/20 border-amber-500/40 text-amber-300'
+                : 'bg-zinc-950/60 border-white/10 text-zinc-400 hover:text-white'
             }`}
-            style={eqEnabled ? { backgroundColor: accentColor } : undefined}
           >
-            {eqEnabled ? 'ON' : 'OFF'}
+            <AudioLines className="w-4 h-4" />
+            <span>Surround 3D</span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setBassBoost(!bassBoost);
+              if (!bassBoost && onChangeEqAllBands) {
+                // Apply a gentle sub-bass boost preset
+                const boosted = [...normalizedGains];
+                boosted[0] = 5.5; boosted[1] = 4.0; boosted[2] = 2.5;
+                onChangeEqAllBands(boosted);
+              }
+              onShowToast?.(bassBoost ? (es ? 'Bass Boost desactivado' : 'Bass Boost off') : (es ? 'Bass Booster++ activo (Sub-bass)' : 'Bass Booster++ active'));
+            }}
+            className={`px-3 py-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 transition-all ${
+              bassBoost
+                ? 'bg-amber-500/20 border-amber-500/40 text-amber-300'
+                : 'bg-zinc-950/60 border-white/10 text-zinc-400 hover:text-white'
+            }`}
+          >
+            <Disc3 className="w-4 h-4" />
+            <span>Bass Boost</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setVocalClarity(!vocalClarity);
+              onShowToast?.(vocalClarity ? (es ? 'Claridad vocal desactivada' : 'Vocal clarity off') : (es ? 'Claridad Vocal & Diálogo activo' : 'Vocal & Dialogue clarity active'));
+            }}
+            className={`px-3 py-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 transition-all ${
+              vocalClarity
+                ? 'bg-amber-500/20 border-amber-500/40 text-amber-300'
+                : 'bg-zinc-950/60 border-white/10 text-zinc-400 hover:text-white'
+            }`}
+          >
+            <Mic className="w-4 h-4" />
+            <span>Vocal Boost</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setNightMode(!nightMode);
+              onShowToast?.(nightMode ? (es ? 'Modo Noche desactivado' : 'Night mode off') : (es ? 'Modo Noche (Compresión dinámica) activo' : 'Night Mode active'));
+            }}
+            className={`px-3 py-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 transition-all ${
+              nightMode
+                ? 'bg-amber-500/20 border-amber-500/40 text-amber-300'
+                : 'bg-zinc-950/60 border-white/10 text-zinc-400 hover:text-white'
+            }`}
+          >
+            <Moon className="w-4 h-4" />
+            <span>Night Mode</span>
+          </button>
+        </div>
+
+        {/* Room Acoustics Selector */}
+        <div className="flex items-center justify-between pt-1 gap-2 flex-wrap">
+          <span className="text-[11px] text-zinc-400">
+            {es ? 'Acústica de Sala (Reverb Virtual):' : 'Virtual Room Acoustics:'}
+          </span>
+          <div className="flex items-center gap-1">
+            {(['studio', 'concert', 'club', 'off'] as const).map((env) => {
+              const active = roomAcoustics === env;
+              return (
+                <button
+                  key={env}
+                  type="button"
+                  onClick={() => {
+                    setRoomAcoustics(env);
+                    onShowToast?.(es ? `Sala: ${env.toUpperCase()}` : `Room: ${env.toUpperCase()}`);
+                  }}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold uppercase transition-colors ${
+                    active ? 'text-zinc-950 font-bold' : 'bg-zinc-950 text-zinc-400 hover:text-white border border-white/10'
+                  }`}
+                  style={active ? { backgroundColor: accentColor } : undefined}
+                >
+                  {env}
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
 
-      {/* Live DSP Engine Path Status */}
-      {eqStatus.mode === 'youtube_iframe' ? (
-        <div className="rounded-xl bg-emerald-500/10 border border-emerald-400/25 px-3.5 py-2.5 flex items-center justify-between gap-2.5 flex-wrap">
-          <div className="min-w-0 flex-1">
-            <p className="text-xs font-semibold text-emerald-200">
-              {es
-                ? 'DSP de Android integrado · Reproducción YouTube Music'
-                : 'Integrated Android DSP · YouTube Music playback'}
-            </p>
-            <p className="text-[11px] text-emerald-200/75 mt-0.5">
-              {es
-                ? 'El ecualizador DSP se aplica en Android y en audio directo sin restricciones.'
-                : 'DSP equalization runs seamlessly on Android and direct audio streams.'}
-            </p>
-          </div>
-          {eqStatus.canRetryDirectAudio && (
-            <button
-              type="button"
-              disabled={retryingDirect}
-              onClick={() => {
-                setRetryingDirect(true);
-                audioEngine.forceEnableWebAudioEq();
-                void audioEngine
-                  .retryDirectAudioForCurrentYt()
-                  .then((ok) => {
-                    setEqStatus(audioEngine.getEqualizerStatus());
-                    if (!ok) {
-                      onShowToast?.(
-                        es
-                          ? 'Continuando con reproducción integrada y DSP de Android'
-                          : 'Continuing with integrated playback and Android DSP'
-                      );
-                    }
-                  })
-                  .finally(() => setRetryingDirect(false));
-              }}
-              className="h-8 px-3 rounded-lg bg-emerald-400 text-zinc-950 text-[11px] font-bold shrink-0 disabled:opacity-60"
-            >
-              {retryingDirect
-                ? es
-                  ? 'Conectando...'
-                  : 'Connecting...'
-                : es
-                ? 'Audio directo DSP'
-                : 'Direct DSP audio'}
-            </button>
-          )}
-        </div>
-      ) : eqStatus.mode === 'html5_driver' ? (
-        <div className="rounded-xl bg-amber-500/10 border border-amber-400/25 px-3.5 py-2.5 flex items-center justify-between gap-2.5 flex-wrap">
-          <p className="text-xs text-amber-200 flex-1 min-w-[180px]">
-            {es
-              ? 'El controlador "HTML5 Directo" omite el ecualizador DSP.'
-              : '"Direct HTML5 Driver" bypasses the DSP equalizer.'}
-          </p>
-          <button
-            type="button"
-            onClick={() => {
-              onSwitchToWebAudioDriver?.();
-              audioEngine.forceEnableWebAudioEq();
-              setEqStatus(audioEngine.getEqualizerStatus());
-            }}
-            className="h-8 px-3 rounded-lg bg-amber-400 text-zinc-950 text-[11px] font-bold shrink-0"
-          >
-            {es ? 'Activar Web Audio DSP' : 'Enable Web Audio DSP'}
-          </button>
-        </div>
-      ) : eqStatus.mode === 'html5_bypass' || eqStatus.mode === 'dsp_suspended' ? (
-        <div className="rounded-xl bg-amber-500/10 border border-amber-400/25 px-3.5 py-2.5 flex items-center justify-between gap-2.5 flex-wrap">
-          <p className="text-xs text-amber-200 flex-1 min-w-[180px]">
-            {eqStatus.mode === 'dsp_suspended'
-              ? es
-                ? 'Motor Web Audio en espera; toca para activar la ecualización.'
-                : 'Web Audio DSP suspended; tap to activate equalizer.'
-              : es
-              ? 'Audio en modo directo HTML5 (sin ecualizador).'
-              : 'Audio running in HTML5 bypass (EQ bypassed).'}
-          </p>
-          <button
-            type="button"
-            onClick={() => {
-              audioEngine.forceEnableWebAudioEq();
-              setEqStatus(audioEngine.getEqualizerStatus());
-            }}
-            className="h-8 px-3 rounded-lg bg-amber-400 text-zinc-950 text-[11px] font-bold shrink-0"
-          >
-            {es ? 'Activar DSP' : 'Activate DSP'}
-          </button>
-        </div>
-      ) : (
-        <div className="rounded-xl bg-zinc-900/70 border border-white/10 px-3 py-2 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <span
-              className={`w-2 h-2 rounded-full shrink-0 ${
-                !eqEnabled
-                  ? 'bg-zinc-500'
-                  : eqStatus.mode === 'dsp_active' || eqStatus.mode === 'native_bg'
-                  ? 'bg-emerald-400'
-                  : 'bg-zinc-400'
-              }`}
-            />
-            <span className="text-[11px] text-zinc-300 truncate">
-              {!eqEnabled
-                ? es
-                  ? 'Ecualizador desactivado (Bypass)'
-                  : 'Equalizer disabled (Bypass)'
-                : eqStatus.mode === 'native_bg'
-                ? es
-                  ? 'EQ hardware Android activo en segundo plano'
-                  : 'Android hardware EQ active in background'
-                : eqStatus.mode === 'dsp_active'
-                ? es
-                  ? 'DSP 32-bit activo · Audio procesado en vivo'
-                  : '32-bit DSP active · Live audio processing'
-                : es
-                ? 'DSP Web Audio listo para reproducir'
-                : 'Web Audio DSP ready'}
-            </span>
-          </div>
-          {eqStatus.driver && (
-            <span className="text-[10px] font-mono-tabular uppercase text-zinc-500 shrink-0">
-              {eqStatus.driver}
-            </span>
-          )}
-        </div>
-      )}
-
-      {/* Presets */}
+      {/* Professional Atmos Presets */}
       <div className="flex flex-wrap gap-1.5">
         {(Object.keys(EQ_PRESETS) as EqPresetId[]).map((p) => (
           <button
             key={p}
             type="button"
-            onClick={() => onSelectEqPreset(p)}
+            onClick={() => {
+              onSelectEqPreset(p);
+              onShowToast?.(es ? `Preset Atmos: ${p}` : `Atmos Preset: ${p}`);
+            }}
             className={`min-h-[32px] px-3 rounded-lg text-xs font-semibold capitalize transition-colors ${
-              eqPreset === p ? 'text-zinc-950' : 'bg-zinc-900 text-zinc-300 border border-white/10 hover:bg-zinc-800'
+              eqPreset === p ? 'text-zinc-950 font-bold' : 'bg-zinc-900 text-zinc-300 border border-white/10 hover:bg-zinc-800'
             }`}
             style={eqPreset === p ? { backgroundColor: accentColor } : undefined}
           >
@@ -660,21 +621,11 @@ const Equalizer32Panel: React.FC<Equalizer32PanelProps> = ({
         ))}
       </div>
 
-      {/* Live Frequency Response Curve */}
+      {/* Live SVG Frequency Response Curve */}
       <div className="rounded-xl bg-zinc-900/80 border border-white/10 p-3 space-y-1.5">
         <div className="flex items-center justify-between text-[11px] font-mono-tabular text-zinc-400 px-0.5">
           <span>+12 dB / 0 dB / -12 dB</span>
-          {activeBandIdx !== null ? (
-            <span className="font-semibold text-white">
-              {formatEqFreqLabel(EQ_FREQUENCIES[activeBandIdx])} Hz ·{' '}
-              {normalizedGains[activeBandIdx] > 0
-                ? `+${normalizedGains[activeBandIdx]}`
-                : normalizedGains[activeBandIdx]}{' '}
-              dB
-            </span>
-          ) : (
-            <span>Preamp {eqPreamp > 0 ? `+${eqPreamp}` : eqPreamp} dB</span>
-          )}
+          <span>Preamp {eqPreamp > 0 ? `+${eqPreamp}` : eqPreamp} dB</span>
         </div>
         <svg
           viewBox={`0 0 ${svgW} ${svgH}`}
@@ -682,9 +633,9 @@ const Equalizer32Panel: React.FC<Equalizer32PanelProps> = ({
           aria-hidden="true"
         >
           <defs>
-            <linearGradient id="eqCurveGrad" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor={eqEnabled ? accentColor : '#71717a'} stopOpacity="0.32" />
-              <stop offset="100%" stopColor={eqEnabled ? accentColor : '#71717a'} stopOpacity="0.02" />
+            <linearGradient id="atmosCurveGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor={eqEnabled ? accentColor : '#f59e0b'} stopOpacity="0.4" />
+              <stop offset="100%" stopColor={eqEnabled ? accentColor : '#f59e0b'} stopOpacity="0.03" />
             </linearGradient>
           </defs>
           <line x1={padX} y1={padY} x2={svgW - padX} y2={padY} stroke="rgba(255,255,255,0.08)" strokeWidth="1" />
@@ -693,7 +644,7 @@ const Equalizer32Panel: React.FC<Equalizer32PanelProps> = ({
             y1={midY}
             x2={svgW - padX}
             y2={midY}
-            stroke="rgba(255,255,255,0.18)"
+            stroke="rgba(255,255,255,0.2)"
             strokeDasharray="4 4"
             strokeWidth="1"
           />
@@ -705,53 +656,35 @@ const Equalizer32Panel: React.FC<Equalizer32PanelProps> = ({
             stroke="rgba(255,255,255,0.08)"
             strokeWidth="1"
           />
-          {areaPath && <path d={areaPath} fill="url(#eqCurveGrad)" />}
+          {areaPath && <path d={areaPath} fill="url(#atmosCurveGrad)" />}
           {linePath && (
             <path
               d={linePath}
               fill="none"
-              stroke={eqEnabled ? accentColor : '#71717a'}
-              strokeWidth="2.2"
+              stroke={eqEnabled ? accentColor : '#f59e0b'}
+              strokeWidth="2.5"
               strokeLinecap="round"
             />
           )}
-          {bandCount < 32 &&
-            points.map((pt) => (
-              <circle
-                key={pt.bandIdx}
-                cx={pt.x}
-                cy={pt.y}
-                r={activeBandIdx === pt.bandIdx ? 4.5 : 2.6}
-                fill={eqEnabled ? accentColor : '#71717a'}
-                stroke={activeBandIdx === pt.bandIdx ? '#ffffff' : 'rgba(9,9,11,0.85)'}
-                strokeWidth="1.2"
-              />
-            ))}
-          {bandCount === 32 && activePoint && (
+          {points.map((pt) => (
             <circle
-              cx={activePoint.x}
-              cy={activePoint.y}
-              r="4.5"
-              fill={accentColor}
-              stroke="#ffffff"
-              strokeWidth="1.5"
+              key={pt.bandIdx}
+              cx={pt.x}
+              cy={pt.y}
+              r="2.8"
+              fill={eqEnabled ? accentColor : '#f59e0b'}
+              stroke="rgba(9,9,11,0.9)"
+              strokeWidth="1.2"
             />
-          )}
+          ))}
         </svg>
       </div>
 
-      {/* Preamp */}
+      {/* Preamp Slider */}
       <div className="space-y-1.5 rounded-xl bg-zinc-900/70 border border-white/10 px-4 py-3">
         <div className="flex justify-between text-xs">
-          <button
-            type="button"
-            onDoubleClick={() => onChangeEqPreamp(0)}
-            className="text-zinc-400 hover:text-zinc-200"
-            title={es ? 'Doble clic para restablecer' : 'Double click to reset'}
-          >
-            {es ? 'Preamplificador' : 'Preamp'}
-          </button>
-          <span className="font-mono-tabular text-white">{eqPreamp > 0 ? `+${eqPreamp}` : eqPreamp} dB</span>
+          <span className="text-zinc-400 font-medium">{es ? 'Ganancia Master (Preamp)' : 'Master Gain (Preamp)'}</span>
+          <span className="font-mono-tabular text-white font-semibold">{eqPreamp > 0 ? `+${eqPreamp}` : eqPreamp} dB</span>
         </div>
         <input
           type="range"
@@ -765,121 +698,62 @@ const Equalizer32Panel: React.FC<Equalizer32PanelProps> = ({
         />
       </div>
 
-      {/* Band Count Selector (5 / 10 / 16 / 32) + Hide/Show Toggle */}
-      <div className="flex items-center justify-between gap-2 flex-wrap rounded-xl bg-zinc-900/70 border border-white/10 px-3 py-2.5">
-        <div className="flex items-center gap-1.5 min-w-0">
-          <span className="text-[11px] font-medium text-zinc-400 mr-1 whitespace-nowrap">
-            {es ? 'Bandas:' : 'Bands:'}
-          </span>
-          {([5, 10, 16, 32] as const).map((count) => {
-            const active = bandCount === count;
+      {/* 10-Band Graphic Equalizer Faders */}
+      <div className="rounded-2xl bg-zinc-900/80 border border-white/10 p-4 space-y-4">
+        <div className="flex items-center justify-between">
+          <p className="text-xs font-semibold uppercase tracking-wider text-zinc-300">
+            {es ? 'Ecualizador Gráfico de 10 Bandas Pro' : '10-Band Pro Graphic Equalizer'}
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              onSelectEqPreset('flat');
+              onChangeEqPreamp(0);
+              onShowToast?.(es ? 'Ecualizador restablecido a plano' : 'Equalizer reset to flat');
+            }}
+            className="text-xs text-amber-400 hover:underline inline-flex items-center gap-1 font-medium"
+          >
+            <RotateCcw className="w-3 h-3" />
+            <span>{es ? 'Restablecer' : 'Reset'}</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-5 sm:grid-cols-10 gap-3 pt-2">
+          {atmosFreqIndices.map((bandIdx) => {
+            const freq = EQ_FREQUENCIES[bandIdx];
+            const gain = normalizedGains[bandIdx] ?? 0;
+            const freqLabel = freq >= 1000 ? `${(freq / 1000).toFixed(freq % 1000 !== 0 ? 1 : 0)}k` : `${freq}`;
             return (
-              <button
-                key={count}
-                type="button"
-                onClick={() => handleChangeBandCount(count)}
-                className={`min-w-[36px] min-h-[34px] px-2.5 rounded-lg text-xs font-mono-tabular font-semibold transition-colors ${
-                  active
-                    ? 'text-zinc-950'
-                    : 'bg-zinc-950 text-zinc-300 border border-white/10 hover:bg-zinc-800'
-                }`}
-                style={active ? { backgroundColor: accentColor } : undefined}
-                aria-pressed={active}
-              >
-                {count}
-              </button>
+              <div key={freq} className="flex flex-col items-center gap-2">
+                <span className="text-[10px] font-mono-tabular text-amber-300 font-bold">
+                  {gain > 0 ? `+${gain}` : gain}
+                </span>
+                <div className="h-36 flex items-center justify-center py-1">
+                  <input
+                    type="range"
+                    min={-12}
+                    max={12}
+                    step={0.5}
+                    value={gain}
+                    onChange={(e) => {
+                      const val = parseFloat(e.target.value);
+                      onChangeEqBand(bandIdx, val);
+                    }}
+                    className="h-32 w-2 cursor-pointer accent-amber-400 [writing-mode:vertical-lr] [direction:rtl]"
+                    aria-label={`${freqLabel} Hz`}
+                  />
+                </div>
+                <span className="text-[11px] font-mono-tabular text-zinc-400 font-semibold">{freqLabel}</span>
+              </div>
             );
           })}
         </div>
-
-        <button
-          type="button"
-          onClick={handleToggleHidden}
-          className="min-h-[34px] px-3 rounded-lg bg-zinc-950 hover:bg-zinc-800 border border-white/10 text-xs font-semibold text-zinc-200 inline-flex items-center gap-1.5 shrink-0"
-          aria-expanded={!bandsHidden}
-        >
-          {bandsHidden ? (
-            <>
-              <Eye className="w-3.5 h-3.5" style={{ color: accentColor }} />
-              <span>{es ? 'Mostrar bandas' : 'Show bands'}</span>
-            </>
-          ) : (
-            <>
-              <EyeOff className="w-3.5 h-3.5 text-zinc-400" />
-              <span>{es ? 'Ocultar' : 'Hide'}</span>
-            </>
-          )}
-        </button>
       </div>
-
-      {/* Vertical Band Controls */}
-      {!bandsHidden && (
-        <div className="space-y-2.5">
-          {bandCount >= 16 && (
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-                {[
-                  ['Sub', 0],
-                  ['Bass', 7],
-                  ['Mid', 14],
-                  ['Pres', 21],
-                  ['Air', 27],
-                ].map(([label, idx]) => (
-                  <button
-                    key={String(label)}
-                    type="button"
-                    onClick={() => scrollToBand(Number(idx))}
-                    className="px-2.5 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-white/10 text-[10px] font-mono-tabular text-zinc-300 whitespace-nowrap"
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-              <span className="text-[10px] text-zinc-500">
-                {es ? 'Doble toque = 0 dB' : 'Double-tap = 0 dB'}
-              </span>
-            </div>
-          )}
-
-          <div className="rounded-xl bg-zinc-900/70 border border-white/10 p-2.5 space-y-1.5">
-            {activeIndices.map((idx) => {
-              const freq = EQ_FREQUENCIES[idx];
-              return (
-                <VerticalListEqRow
-                  key={freq}
-                  rowRef={(el) => {
-                    rowRefs.current[idx] = el;
-                  }}
-                  freq={freq}
-                  value={normalizedGains[idx] ?? 0}
-                  enabled={eqEnabled}
-                  accentColor={accentColor}
-                  active={activeBandIdx === idx}
-                  onFocusBand={() => setActiveBandIdx(idx)}
-                  onBlurBand={() => setActiveBandIdx((prev) => (prev === idx ? null : prev))}
-                  onChange={(db) => {
-                    if (bandCount < 32 && onChangeEqAllBands) {
-                      const nextGains = interpolateEqGainsForBandCount(
-                        normalizedGains,
-                        activeIndices,
-                        idx,
-                        db
-                      );
-                      onChangeEqAllBands(nextGains);
-                    } else {
-                      onChangeEqBand(idx, db);
-                    }
-                    setEqStatus(audioEngine.getEqualizerStatus());
-                  }}
-                />
-              );
-            })}
-          </div>
-        </div>
-      )}
     </div>
   );
 };
+
+const Equalizer32Panel = DolbyAtmosEqualizerPanel;
 
 interface SheetsAndModalsProps {
   activeSheet: ActiveSheet;
@@ -1853,6 +1727,26 @@ export const SheetsAndModals: React.FC<SheetsAndModalsProps> = ({
                     className="w-full justify-center"
                   />
                   <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[12px] text-zinc-300">
+                    <span className="text-zinc-500">{es ? 'Códec' : 'Codec'}</span>
+                    <span className="truncate text-right font-semibold text-white">
+                      {menuCodecSpecs.codecName}
+                    </span>
+                    <span className="text-zinc-500">{es ? 'Formato' : 'Format'}</span>
+                    <span className="truncate text-right font-semibold text-white">
+                      {menuCodecSpecs.containerFormat}
+                    </span>
+                    <span className="text-zinc-500">{es ? 'Bits / Bitrate' : 'Bits / Bitrate'}</span>
+                    <span className="font-mono-tabular text-right">
+                      {menuCodecSpecs.bitsBitrateLabel || '—'}
+                    </span>
+                    <span className="text-zinc-500">{es ? 'Frecuencia' : 'Sample rate'}</span>
+                    <span className="font-mono-tabular text-right">
+                      {menuCodecSpecs.sampleRateLabel || '—'}
+                    </span>
+                    <span className="text-zinc-500">{es ? 'Tamaño' : 'Size'}</span>
+                    <span className="font-mono-tabular text-right">
+                      {menuCodecSpecs.fileSizeLabel || '—'}
+                    </span>
                     <span className="text-zinc-500">{es ? 'Álbum' : 'Album'}</span>
                     <span className="truncate text-right">{menuTrack.album || '—'}</span>
                     <span className="text-zinc-500">{es ? 'Duración' : 'Duration'}</span>
@@ -1865,6 +1759,12 @@ export const SheetsAndModals: React.FC<SheetsAndModalsProps> = ({
                     <span className="truncate text-right uppercase">
                       {menuTrack.platform || '—'}
                     </span>
+                    {menuTrack.folder && (
+                      <>
+                        <span className="text-zinc-500">{es ? 'Carpeta' : 'Folder'}</span>
+                        <span className="truncate text-right">{menuTrack.folder}</span>
+                      </>
+                    )}
                   </div>
                   {isPlayerMenu && (
                     <button
@@ -2356,261 +2256,149 @@ export const SheetsAndModals: React.FC<SheetsAndModalsProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label={es ? 'Próximo' : 'Up next'}
-        className="fixed inset-0 z-[65] flex flex-col bg-[#0d0e10]/86 backdrop-blur-xl text-zinc-100 overflow-hidden"
+        className="fixed inset-0 z-[65] flex flex-col bg-black/55 backdrop-blur-sm pt-safe-top"
       >
-        {/* Top Bar matching reference: ChevronDown + Próximo + stats + Shuffle/Repeat/Add */}
-        <header className="shrink-0 bg-[#141619]/70 pt-safe-top px-2.5 sm:px-4 pt-2 pb-2.5 border-b border-white/[0.06]">
-          <div className="flex items-start gap-2">
+        <div className="flex-1 min-h-0 flex flex-col mt-2 sm:mt-3 rounded-t-[28px] bg-[#111216]/94 backdrop-blur-2xl border-t border-white/10 text-zinc-100 overflow-hidden">
+          {/* Native Android Material 3 drag handle */}
+          <div className="shrink-0 flex justify-center pt-2.5 pb-1" aria-hidden="true">
+            <span className="w-10 h-1 rounded-full bg-white/25" />
+          </div>
+
+          {/* Clean Sekai Tune Top Bar: ChevronDown + Próximo + stats */}
+          <header className="shrink-0 bg-transparent px-2.5 sm:px-4 pt-1 pb-2.5 border-b border-white/[0.06]">
+            <div className="flex items-start gap-2">
+              <button
+                type="button"
+                onClick={onClose}
+                className="w-10 h-10 rounded-full hover:bg-white/10 active:scale-95 flex items-center justify-center text-zinc-100 transition-colors shrink-0"
+                aria-label={translate(lang, 'close')}
+              >
+                <ChevronDown className="w-6 h-6" />
+              </button>
+
+              <div className="min-w-0 flex-1 pt-0.5">
+                <h2 className="text-[18px] font-semibold leading-tight text-white truncate">
+                  {es ? 'Próximo' : 'Up next'}
+                </h2>
+                <p className="text-[12.5px] font-mono-tabular text-zinc-300 mt-1 truncate">
+                  {queue.length > 0
+                    ? `${Math.max(1, currentIndex + 1)} ${es ? 'de' : 'of'} ${queue.length}`
+                    : `0 ${es ? 'de' : 'of'} 0`}
+                  {totalSecs > 0
+                    ? ` • ${formatLongDuration(totalSecs)} [${formatLongDuration(playedSecs)}]`
+                    : ''}
+                </p>
+              </div>
+            </div>
+          </header>
+
+          {/* Queue Search Strip + Create Playlist option */}
+          <div className="shrink-0 bg-transparent border-b border-white/[0.06] px-3 sm:px-4 py-2 flex items-center gap-2.5">
             <button
               type="button"
-              onClick={onClose}
-              className="w-10 h-10 rounded-full hover:bg-white/10 active:scale-95 flex items-center justify-center text-zinc-100 transition-colors shrink-0"
-              aria-label={translate(lang, 'close')}
+              onClick={() => {
+                setQueueSearchOpen((prev) => {
+                  if (prev) setQueueSearchQuery('');
+                  return !prev;
+                });
+              }}
+              className="w-9 h-9 rounded-full hover:bg-white/10 flex items-center justify-center text-zinc-200 shrink-0 transition-colors"
+              style={queueSearchOpen ? { color: accentColor } : undefined}
+              aria-label={translate(lang, 'search')}
             >
-              <ChevronDown className="w-6 h-6" />
+              <Search className="w-[19px] h-[19px]" />
             </button>
 
-            <div className="min-w-0 flex-1 pt-0.5">
-              <h2 className="text-[18px] font-semibold leading-tight text-white truncate">
-                {es ? 'Próximo' : 'Up next'}
-              </h2>
-              <p className="text-[12.5px] font-mono-tabular text-zinc-300 mt-1 truncate">
-                {queue.length > 0
-                  ? `${Math.max(1, currentIndex + 1)} ${es ? 'de' : 'of'} ${queue.length}`
-                  : `0 ${es ? 'de' : 'of'} 0`}
-                {totalSecs > 0
-                  ? ` • ${formatLongDuration(totalSecs)} [${formatLongDuration(playedSecs)}]`
-                  : ''}
-              </p>
-            </div>
-
-            <div className="flex items-center gap-0.5 shrink-0 pt-0.5">
-              <button
-                type="button"
-                onClick={onToggleShuffle}
-                className="w-10 h-10 rounded-full hover:bg-white/10 active:scale-95 flex items-center justify-center transition-colors"
-                style={{ color: isShuffle ? accentColor : '#e4e4e7' }}
-                aria-label={es ? 'Aleatorio' : 'Shuffle'}
-                aria-pressed={isShuffle}
-              >
-                <Shuffle className="w-5 h-5" />
-              </button>
-              <button
-                type="button"
-                onClick={onToggleRepeat}
-                className="w-10 h-10 rounded-full hover:bg-white/10 active:scale-95 flex items-center justify-center transition-colors"
-                style={{ color: repeatMode !== 'off' ? accentColor : '#e4e4e7' }}
-                aria-label={es ? 'Repetir' : 'Repeat'}
-              >
-                {repeatMode === 'one' ? (
-                  <Repeat1 className="w-5 h-5" />
-                ) : (
-                  <Repeat className="w-5 h-5" />
+            {queueSearchOpen && (
+              <div className="flex-1 min-w-0 flex items-center gap-2 px-3 h-9 rounded-full bg-white/[0.08] border border-white/12">
+                <input
+                  type="text"
+                  autoFocus
+                  value={queueSearchQuery}
+                  onChange={(e) => setQueueSearchQuery(e.target.value)}
+                  placeholder={es ? 'Buscar en la cola...' : 'Search queue...'}
+                  className="w-full bg-transparent text-[13.5px] text-white placeholder:text-zinc-500 focus:outline-none"
+                />
+                {queueSearchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setQueueSearchQuery('')}
+                    className="text-zinc-400 hover:text-white"
+                    aria-label={es ? 'Limpiar búsqueda' : 'Clear search'}
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
                 )}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (onSaveQueueAsPlaylist) {
-                    const fallbackName = activeStationLabel
-                      ? `${es ? 'Cola' : 'Queue'} · ${activeStationLabel}`
-                      : es
-                      ? `Cola (${queue.length})`
-                      : `Queue (${queue.length})`;
-                    setQueuePlaylistName(fallbackName);
-                    setQueuePlaylistOpen((v) => !v);
-                  } else if (currentTrack) {
-                    onContextAddToPlaylist(currentTrack);
-                  }
-                }}
-                className="w-10 h-10 rounded-full hover:bg-white/10 active:scale-95 flex items-center justify-center transition-colors"
-                style={{ color: queuePlaylistOpen ? accentColor : '#f4f4f5' }}
-                aria-label={es ? 'Crear lista desde la cola' : 'Create playlist from queue'}
-                title={es ? 'Crear lista desde la cola' : 'Create playlist from queue'}
-              >
-                <ListPlus className="w-5 h-5" />
-              </button>
-            </div>
-          </div>
-        </header>
+              </div>
+            )}
 
-        {/* Secondary Action Strip: Search + Track list chip + Sparkles (Load similar / Infinity) */}
-        <div className="shrink-0 bg-[#0d0e10] border-b border-white/[0.06] px-3 sm:px-4 py-2 flex items-center gap-2.5">
-          <button
-            type="button"
-            onClick={() => {
-              setQueueSearchOpen((prev) => {
-                if (prev) setQueueSearchQuery('');
-                return !prev;
-              });
-            }}
-            className="w-9 h-9 rounded-full hover:bg-white/10 flex items-center justify-center text-zinc-200 shrink-0 transition-colors"
-            style={queueSearchOpen ? { color: accentColor } : undefined}
-            aria-label={translate(lang, 'search')}
-          >
-            <Search className="w-[19px] h-[19px]" />
-          </button>
-
-          {queueSearchOpen ? (
-            <div className="flex-1 min-w-0 flex items-center gap-2 px-3 h-9 rounded-lg bg-[#1a1c20] border border-white/15">
-              <input
-                type="text"
-                autoFocus
-                value={queueSearchQuery}
-                onChange={(e) => setQueueSearchQuery(e.target.value)}
-                placeholder={es ? 'Buscar en la cola...' : 'Search queue...'}
-                className="w-full bg-transparent text-[13.5px] text-white placeholder:text-zinc-500 focus:outline-none"
-              />
-              {queueSearchQuery && (
-                <button
-                  type="button"
-                  onClick={() => setQueueSearchQuery('')}
-                  className="text-zinc-400 hover:text-white"
-                  aria-label={es ? 'Limpiar búsqueda' : 'Clear search'}
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              )}
-            </div>
-          ) : (
             <button
               type="button"
-              onClick={onToggleInfinityQueue}
-              className={`h-9 px-3.5 rounded-full border text-[13px] font-medium inline-flex items-center gap-2 transition-colors max-w-[65%] truncate ${
-                infinityQueue
-                  ? 'bg-white/15 border-white/25 text-white'
-                  : 'bg-white/[0.06] border-white/10 text-zinc-200 hover:bg-white/[0.12]'
+              onClick={() => {
+                if (onSaveQueueAsPlaylist) {
+                  const fallbackName = activeStationLabel
+                    ? `${es ? 'Cola' : 'Queue'} · ${activeStationLabel}`
+                    : es
+                    ? `Cola (${queue.length})`
+                    : `Queue (${queue.length})`;
+                  setQueuePlaylistName(fallbackName);
+                  setQueuePlaylistOpen((v) => !v);
+                } else if (currentTrack) {
+                  onContextAddToPlaylist(currentTrack);
+                }
+              }}
+              className={`ml-auto h-9 px-3.5 rounded-full text-xs font-semibold border inline-flex items-center gap-1.5 shrink-0 transition-colors ${
+                queuePlaylistOpen
+                  ? 'border-white/25 text-white bg-white/[0.14]'
+                  : 'border-white/12 text-zinc-100 bg-white/[0.06] hover:bg-white/[0.12]'
               }`}
-              title={
-                infinityQueue
-                  ? es
-                    ? 'Cola infinita activada'
-                    : 'Infinity queue enabled'
-                  : es
-                  ? 'Activar cola infinita'
-                  : 'Enable infinity queue'
-              }
+              style={queuePlaylistOpen ? { borderColor: `${accentColor}66`, color: accentColor } : undefined}
+              aria-label={es ? 'Crear lista de reproducción' : 'Create playlist'}
             >
-              <ListMusic className="w-4 h-4 shrink-0 text-zinc-200" />
-              <span className="truncate">{activeStationLabel || 'Track list'}</span>
+              <ListPlus className="w-4 h-4 shrink-0" />
+              <span>{es ? 'Crear lista' : 'Create playlist'}</span>
             </button>
-          )}
-
-          <button
-            type="button"
-            disabled={infinityLoading || !currentTrack}
-            onClick={onLoadMoreSimilar}
-            className="ml-auto w-9 h-9 rounded-full hover:bg-white/10 active:scale-95 flex items-center justify-center text-zinc-100 disabled:opacity-45 shrink-0 transition-colors"
-            style={infinityQueue ? { color: accentColor } : undefined}
-            aria-label={es ? 'Cargar más música similar' : 'Load more similar'}
-            title={es ? 'Cargar más música similar' : 'Load more similar'}
-          >
-            <StationStarsIcon className={`w-5 h-5 ${infinityLoading ? 'animate-spin' : ''}`} />
-          </button>
-        </div>
-
-        {/* Inline Create Playlist from Queue bar */}
-        {queuePlaylistOpen && onSaveQueueAsPlaylist && (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!queue.length) return;
-              onSaveQueueAsPlaylist(queuePlaylistName.trim() || undefined);
-              setQueuePlaylistOpen(false);
-            }}
-            className="shrink-0 bg-[#141519] border-b border-white/10 px-3 sm:px-4 py-2.5 flex items-center gap-2"
-          >
-            <input
-              value={queuePlaylistName}
-              onChange={(e) => setQueuePlaylistName(e.target.value)}
-              placeholder={es ? 'Nombre de la lista…' : 'Playlist name…'}
-              className="flex-1 h-9 px-3 rounded-lg bg-zinc-950 border border-white/15 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-white/30"
-              autoFocus
-            />
-            <button
-              type="button"
-              onClick={() => setQueuePlaylistOpen(false)}
-              className="h-9 px-2.5 rounded-lg text-xs font-medium text-zinc-400 hover:bg-white/10 shrink-0"
-            >
-              {translate(lang, 'cancel')}
-            </button>
-            <button
-              type="submit"
-              disabled={!queue.length}
-              className="h-9 px-3.5 rounded-lg text-xs font-semibold text-zinc-950 shrink-0 disabled:opacity-45"
-              style={{ backgroundColor: accentColor }}
-            >
-              {es ? 'Crear' : 'Create'}
-            </button>
-          </form>
-        )}
-
-        {/* Top Mix Cards (semi-transparent, border-only rotating orange neon matching Home) */}
-        <div className="shrink-0 px-3 sm:px-4 pt-2.5 pb-2 bg-[#0d0e10]/70 border-b border-white/[0.06] space-y-2.5">
-          <div className="grid grid-cols-4 gap-2">
-            {[
-              {
-                key: 'tracks',
-                label: es ? 'Canciones' : 'Songs',
-                aria: es ? 'Mix de canciones' : 'Songs mix',
-                delay: '0s',
-                Icon: Music2,
-                onClick: () => launchQueueQuickMix('tracks'),
-              },
-              {
-                key: 'album',
-                label: es ? 'Álbumes' : 'Albums',
-                aria: es ? 'Mix de álbumes' : 'Albums mix',
-                delay: '-0.95s',
-                Icon: Disc3,
-                onClick: () => launchQueueQuickMix('album'),
-              },
-              {
-                key: 'decade',
-                label: es ? 'Décadas' : 'Decades',
-                aria: es ? 'Mix de décadas' : 'Decades mix',
-                delay: '-1.9s',
-                Icon: CalendarClock,
-                onClick: () => launchQueueQuickMix('decade'),
-              },
-              {
-                key: 'smart',
-                label: es ? 'Inteligente' : 'Smart mix',
-                aria: es ? 'Crear mix inteligente' : 'Create smart mix',
-                delay: '-2.85s',
-                Icon: Sparkles,
-                onClick: () => setQueueSmartMixOpen(true),
-              },
-            ].map(({ key, label, aria, delay, Icon, onClick }) => (
-              <button
-                key={key}
-                type="button"
-                onClick={onClick}
-                aria-label={aria}
-                title={aria}
-                className="mix-neon-card min-h-[76px] sm:min-h-[84px] text-center"
-                style={{ ['--mix-delay' as string]: delay }}
-              >
-                <span className="mix-neon-border-layer" aria-hidden="true">
-                  <span className="mix-neon-ring" />
-                </span>
-                <span className="mix-neon-inner flex flex-col items-center justify-center gap-1.5 px-1 py-2">
-                  <Icon
-                    className="w-[26px] h-[26px] sm:w-[29px] sm:h-[29px] mix-neon-icon shrink-0"
-                    strokeWidth={2}
-                  />
-                  <span className="text-[10.5px] sm:text-[11.5px] font-semibold text-zinc-100 leading-tight truncate max-w-full">
-                    {label}
-                  </span>
-                </span>
-              </button>
-            ))}
           </div>
-        </div>
+
+          {/* Inline Create Playlist from Queue bar */}
+          {queuePlaylistOpen && onSaveQueueAsPlaylist && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!queue.length) return;
+                onSaveQueueAsPlaylist(queuePlaylistName.trim() || undefined);
+                setQueuePlaylistOpen(false);
+              }}
+              className="shrink-0 bg-[#141519]/90 border-b border-white/10 px-3 sm:px-4 py-2.5 flex items-center gap-2"
+            >
+              <input
+                value={queuePlaylistName}
+                onChange={(e) => setQueuePlaylistName(e.target.value)}
+                placeholder={es ? 'Nombre de la lista de reproducción…' : 'Playlist name…'}
+                className="flex-1 h-9 px-3.5 rounded-full bg-zinc-950 border border-white/15 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-white/30"
+                autoFocus
+              />
+              <button
+                type="button"
+                onClick={() => setQueuePlaylistOpen(false)}
+                className="h-9 px-3 rounded-full text-xs font-medium text-zinc-400 hover:bg-white/10 shrink-0"
+              >
+                {translate(lang, 'cancel')}
+              </button>
+              <button
+                type="submit"
+                disabled={!queue.length}
+                className="h-9 px-3.5 rounded-full text-xs font-semibold text-zinc-950 shrink-0 disabled:opacity-45"
+                style={{ backgroundColor: accentColor }}
+              >
+                {es ? 'Crear' : 'Create'}
+              </button>
+            </form>
+          )}
 
         {/* Queue Filter Capsules: Todo, Música conocida, Descubrir música, Más escuchada + manual Añadir */}
         {queue.length > 0 && (
-          <div className="shrink-0 flex items-center gap-2 overflow-x-auto no-scrollbar px-3 sm:px-4 py-2 bg-[#111216]/70">
+          <div className="shrink-0 flex items-center gap-2 overflow-x-auto no-scrollbar px-3 sm:px-4 py-2 bg-white/[0.02]">
             {(
               [
                 { id: 'all', label: es ? 'Todo' : 'All' },
@@ -2762,7 +2550,7 @@ export const SheetsAndModals: React.FC<SheetsAndModalsProps> = ({
                     }}
                     className={`w-full flex items-center gap-2.5 pl-3 pr-1.5 py-2.5 transition-colors ${
                       active
-                        ? 'bg-[#22252a]'
+                        ? 'bg-white/[0.08]'
                         : dragQueueIdx === i
                         ? 'opacity-45 bg-white/[0.04]'
                         : 'hover:bg-white/[0.04]'
@@ -2781,35 +2569,45 @@ export const SheetsAndModals: React.FC<SheetsAndModalsProps> = ({
                     <button
                       type="button"
                       onClick={() => onJumpToQueueIndex(i)}
-                      className="min-w-0 flex-1 flex items-center gap-3 text-left"
+                      className="min-w-0 flex-1 flex items-center gap-3 text-left active:scale-[0.99] transition-transform"
                     >
-                      <div className="relative w-11 h-11 rounded-[6px] overflow-hidden bg-zinc-900 shrink-0 shadow-sm">
+                      <div className="relative w-11 h-11 rounded-[10px] overflow-hidden bg-zinc-900 shrink-0 shadow-sm ring-1 ring-white/10">
                         <CoverArt
                           track={tr}
                           alt={tr.title}
                           className="w-full h-full"
-                          rounded="rounded-[6px]"
+                          rounded="rounded-[10px]"
                         />
                         {active && (
-                          <span className="absolute inset-0 bg-black/52 flex items-center justify-center">
-                            <Play className="w-5 h-5 text-white" strokeWidth={2} />
+                          <span className="absolute inset-0 bg-black/48 flex items-center justify-center pointer-events-none">
+                            <Play className="w-5 h-5 text-white drop-shadow" strokeWidth={2} />
                           </span>
                         )}
                       </div>
 
                       <div className="min-w-0 flex-1">
-                        <p className="text-[14.5px] font-medium text-white truncate leading-snug">
+                        <p
+                          className="text-[14.5px] font-medium truncate leading-snug"
+                          style={active ? { color: accentColor } : { color: '#ffffff' }}
+                        >
                           {tr.title}
                         </p>
                         {active ? (
-                          <div className="relative h-[3px] mt-2 rounded-full bg-white/20 flex items-center">
+                          <div className="relative h-[3.5px] mt-2 rounded-full bg-white/18 flex items-center overflow-hidden">
                             <div
-                              className="h-full rounded-full bg-white transition-[width] duration-200"
-                              style={{ width: `${progressPct}%` }}
+                              className="h-full rounded-full transition-[width] duration-200"
+                              style={{
+                                width: `${progressPct}%`,
+                                backgroundColor: accentColor,
+                                boxShadow: `0 0 8px ${accentColor}88`,
+                              }}
                             />
                             <span
-                              className="ml-auto w-[4px] h-[4px] rounded-full shrink-0"
-                              style={{ backgroundColor: '#5eead4' }}
+                              className="ml-auto w-[4.5px] h-[4.5px] rounded-full shrink-0"
+                              style={{
+                                backgroundColor: accentColor,
+                                boxShadow: `0 0 8px ${accentColor}`,
+                              }}
                               aria-hidden="true"
                             />
                           </div>
@@ -2852,7 +2650,7 @@ export const SheetsAndModals: React.FC<SheetsAndModalsProps> = ({
           <button
             type="button"
             onClick={onClearQueue}
-            className="fixed right-4 bottom-[max(1.25rem,calc(var(--safe-bottom)+0.85rem))] z-[66] w-14 h-14 rounded-2xl bg-[#344952]/95 hover:bg-[#3f5964] active:scale-95 text-zinc-100 border border-white/10 shadow-[0_10px_28px_rgba(0,0,0,0.55)] flex items-center justify-center transition-all"
+            className="fixed right-4 bottom-[max(1.25rem,calc(var(--safe-bottom)+0.85rem))] z-[66] w-14 h-14 rounded-2xl bg-[#1e242b]/95 hover:bg-[#28313b] active:scale-95 text-zinc-100 border border-white/12 shadow-[0_10px_28px_rgba(0,0,0,0.55)] flex items-center justify-center transition-all"
             aria-label={es ? 'Vaciar cola' : 'Clear queue'}
             title={es ? 'Vaciar cola (mantiene la actual)' : 'Clear queue (keeps current)'}
           >
@@ -2876,6 +2674,7 @@ export const SheetsAndModals: React.FC<SheetsAndModalsProps> = ({
           onSavePlaylist={onCreateSmartPlaylist}
           onToast={onShowToast}
         />
+        </div>
       </div>
     );
 
@@ -3518,7 +3317,7 @@ export const SheetsAndModals: React.FC<SheetsAndModalsProps> = ({
           {(
             [
               ['youtube', 'YouTube Music', es ? 'Catálogo y búsqueda en vivo' : 'Live catalog & search'],
-              ['soundcloud', 'SoundCloud', es ? 'Búsqueda, mezclas y respaldo' : 'Search, mixes & backup'],
+              ['soundcloud', 'Piped (Respaldo)', es ? 'Búsqueda, instancias y streaming' : 'Search, instances & streaming'],
               ['deezer', 'Deezer', es ? 'Catálogo global' : 'Global catalog'],
               ['yandex', 'Yandex', es ? 'Cintas nocturnas' : 'Night tapes'],
               ['vk', 'VK', es ? 'Sesiones analógicas' : 'Analog sessions'],

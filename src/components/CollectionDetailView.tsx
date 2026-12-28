@@ -26,15 +26,19 @@ import {
   Square,
   Trash2,
   User,
+  Users,
   X,
 } from 'lucide-react';
 import { CoverArt } from './CoverArt';
+import { CodecFormatBadge, resolveTrackCodecSpecs } from './CodecFormatBadge';
+import { ProfileIndexationBar, type ProfileIndexMode } from './ProfileIndexationBar';
 import { LikeStarsIcon } from './LikeStarsIcon';
 import { StationStarsIcon } from './StationStarsIcon';
 import { LyricoIcon } from './LyricoIcon';
 import { autoMatchTrackWithLyrico, autoMatchBatchWithLyrico } from '../lib/lyricoEngine';
 import { formatTime, upgradeCoverUrl } from '../lib/importers';
 import { safeApiFetchJson, searchMusicDirectClient } from '../lib/directResolver';
+import { appendPipedParam, fetchPipedArtistDirect, getPipedHeaders } from '../lib/pipedClient';
 import { isUnavailableTrack } from '../lib/unavailableTracks';
 import { RenameItemModal } from './RenameItemModal';
 import {
@@ -44,7 +48,15 @@ import {
 } from '../lib/libraryLabels';
 import { createTapAndLongPressHandlers } from '../lib/touchGuard';
 import { resolveLanguage, translate } from '../i18n';
-import type { ImportedArtist, Language, Playlist, RemoteCollection, Track } from '../types';
+import type {
+  ImportedArtist,
+  Language,
+  Playlist,
+  RemoteCollection,
+  Track,
+  YouTubeArtistCollectionItem,
+  YouTubeArtistFocusResponse,
+} from '../types';
 
 export type CollectionDetailTarget =
   | {
@@ -125,6 +137,7 @@ interface CollectionDetailViewProps {
   onToggleSubscribe?: (item: RemoteCollection) => void;
   onOpenSubscriptions?: () => void;
   onRemoveLocalTracks?: (tracks: Track[]) => void;
+  onSaveAsPlaylist?: (name: string, desc: string, tracks: Track[]) => void;
 }
 
 function normalizeText(value?: string): string {
@@ -173,6 +186,7 @@ export const CollectionDetailView: React.FC<CollectionDetailViewProps> = ({
   onToggleSubscribe,
   onOpenSubscriptions,
   onRemoveLocalTracks,
+  onSaveAsPlaylist,
 }) => {
   const es = resolveLanguage(lang) === 'es';
   const [filterText, setFilterText] = useState('');
@@ -195,8 +209,17 @@ export const CollectionDetailView: React.FC<CollectionDetailViewProps> = ({
   const [bulkSelectedIds, setBulkSelectedIds] = useState<Set<string>>(() => new Set());
   const [bulkCoverBusy, setBulkCoverBusy] = useState(false);
   const [selectMode, setSelectMode] = useState(false);
+  const [indexMode, setIndexMode] = useState<ProfileIndexMode>('auto');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+  const [artistBioExpanded, setArtistBioExpanded] = useState(false);
+  const [artistFocusMeta, setArtistFocusMeta] = useState<{
+    loading: boolean;
+    description: string;
+    subscribers?: string;
+    cover?: string;
+    relatedArtists: YouTubeArtistCollectionItem[];
+  }>({ loading: false, description: '', relatedArtists: [] });
   const menuRef = useRef<HTMLDivElement | null>(null);
   const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
   const swipeUpStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
@@ -214,6 +237,10 @@ export const CollectionDetailView: React.FC<CollectionDetailViewProps> = ({
     setConfirmDelete(false);
     setMenuOpen(false);
     setCoverDetailsOpen(false);
+    setSelectMode(false);
+    setIndexMode('auto');
+    setSelectedIds(new Set());
+    setConfirmBulkDelete(false);
   }, [targetIdentity]);
 
   useEffect(() => {
@@ -480,6 +507,66 @@ export const CollectionDetailView: React.FC<CollectionDetailViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [targetIdentity]);
 
+  const targetArtistTitle = target.kind === 'artist' ? target.title : '';
+
+  // Fetch artist biography & recommendations whenever viewing any Artist profile
+  useEffect(() => {
+    if (target.kind !== 'artist' || !targetArtistTitle) {
+      setArtistFocusMeta({ loading: false, description: '', relatedArtists: [] });
+      setArtistBioExpanded(false);
+      return;
+    }
+    let cancelled = false;
+    setArtistBioExpanded(false);
+    setArtistFocusMeta({ loading: true, description: '', relatedArtists: [] });
+
+    void (async () => {
+      try {
+        const apiRes = await safeApiFetchJson<YouTubeArtistFocusResponse>(
+          appendPipedParam(`/api/yt-artist?q=${encodeURIComponent(targetArtistTitle)}`),
+          { timeoutMs: 12000, headers: getPipedHeaders() }
+        );
+        const needPiped =
+          !apiRes?.artist ||
+          ((apiRes.topSongs?.length || 0) === 0 && (apiRes.relatedArtists?.length || 0) === 0);
+        const pipedRes = needPiped ? await fetchPipedArtistDirect(undefined, targetArtistTitle).catch(() => null) : null;
+        if (cancelled) return;
+
+        const desc = (apiRes?.artist?.description || pipedRes?.artist?.description || '').trim();
+        const subs = (apiRes?.artist?.subtitle || pipedRes?.artist?.subtitle || '').trim() || undefined;
+        const cover = apiRes?.artist?.cover || pipedRes?.artist?.cover || undefined;
+        const relMap = new Map<string, YouTubeArtistCollectionItem>();
+        for (const r of [...(apiRes?.relatedArtists || []), ...(pipedRes?.relatedArtists || [])]) {
+          if (r?.id && !relMap.has(r.id)) relMap.set(r.id, r);
+        }
+        const related = Array.from(relMap.values()).slice(0, 18);
+        setArtistFocusMeta({
+          loading: false,
+          description: desc,
+          subscribers: subs,
+          cover,
+          relatedArtists: related,
+        });
+
+        const topSongs = apiRes?.topSongs?.length ? apiRes.topSongs : pipedRes?.topSongs || [];
+        if (topSongs.length > 0) {
+          setFetchedArtistTracks((prev) => {
+            const seen = new Set(prev.map((x) => x.id));
+            return [...prev, ...topSongs.filter((x) => !seen.has(x.id))];
+          });
+        }
+      } catch {
+        if (!cancelled) {
+          setArtistFocusMeta((prev) => ({ ...prev, loading: false }));
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [target.kind, targetArtistTitle]);
+
   // Albums grouped inside an Artist profile
   const artistAlbums = useMemo(() => {
     if (target.kind !== 'artist') return [];
@@ -605,22 +692,89 @@ export const CollectionDetailView: React.FC<CollectionDetailViewProps> = ({
     return () => observer.disconnect();
   }, [filteredTracks.length]);
 
+  useEffect(() => {
+    if (!selectMode || indexMode !== 'auto' || filteredTracks.length === 0) return;
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      let changed = false;
+      for (const tr of filteredTracks) {
+        if (!next.has(tr.id)) {
+          next.add(tr.id);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [filteredTracks, indexMode, selectMode]);
+
+  const selectedActionTracks = useMemo(
+    () => filteredTracks.filter((t) => selectedIds.has(t.id)),
+    [filteredTracks, selectedIds]
+  );
+
   const collectionStats = useMemo(() => {
     const sources = new Set<string>();
     const codecs = new Set<string>();
+    const formats = new Set<string>();
+    const sampleRates = new Set<string>();
+    const bitsRates = new Set<string>();
     const genres = new Set<string>();
+    let totalBytes = 0;
+    let totalEstimatedBytes = 0;
+    let leadSpecs = resolved.tracks[0]
+      ? resolveTrackCodecSpecs(resolved.tracks[0], resolved.tracks[0].duration || 0)
+      : null;
+
     for (const tr of resolved.tracks) {
-      if (tr.platform) sources.add(tr.platform === 'youtube' ? 'MELODIC' : tr.platform.toUpperCase());
-      if (tr.codec) codecs.add(tr.codec);
-      else if (tr.mime) codecs.add(tr.mime.replace('audio/', '').toUpperCase());
+      if (tr.platform) {
+        sources.add(
+          tr.platform === 'youtube'
+            ? 'YT MUSIC'
+            : tr.platform === 'local'
+            ? es
+              ? 'LOCAL'
+              : 'LOCAL'
+            : tr.platform.toUpperCase()
+        );
+      }
+      const sp = resolveTrackCodecSpecs(tr, tr.duration || 0);
+      if (sp.codecName) codecs.add(sp.codecName);
+      if (sp.containerFormat) formats.add(sp.containerFormat);
+      if (sp.sampleRateLabel) sampleRates.add(sp.sampleRateLabel);
+      if (sp.bitsBitrateLabel) bitsRates.add(sp.bitsBitrateLabel);
+      if (tr.fileSize && tr.fileSize > 0) {
+        totalBytes += tr.fileSize;
+      } else if (sp.bitrateLabel && tr.duration > 1) {
+        const kbps = parseInt(sp.bitrateLabel.replace(/[^\d]/g, ''), 10);
+        if (kbps > 0) totalEstimatedBytes += Math.round(((kbps * 1000) / 8) * tr.duration);
+      }
       if (tr.genre) genres.add(tr.genre);
     }
+
+    const combinedBytes = totalBytes + totalEstimatedBytes;
+    const formatTotalBytes = (bytes: number, approx: boolean): string => {
+      if (!bytes) return '—';
+      const mb = bytes / (1024 * 1024);
+      const val =
+        mb >= 1024
+          ? `${(mb / 1024).toFixed(2)} GB`
+          : mb >= 1
+          ? `${mb.toFixed(mb >= 10 ? 1 : 2)} MB`
+          : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+      return approx ? `~${val}` : val;
+    };
+
     return {
       sources: Array.from(sources).slice(0, 4).join(', ') || 'MELODIC',
-      codecs: Array.from(codecs).slice(0, 3).join(' · ') || 'Stream',
+      codecs: Array.from(codecs).slice(0, 3).join(' · ') || leadSpecs?.codecName || '—',
+      formats: Array.from(formats).slice(0, 3).join(' · ') || leadSpecs?.containerFormat || '—',
+      bitsBitrate: Array.from(bitsRates).slice(0, 2).join(' · ') || leadSpecs?.bitsBitrateLabel || '—',
+      sampleRates: Array.from(sampleRates).slice(0, 2).join(' · ') || leadSpecs?.sampleRateLabel || '—',
+      totalSize: formatTotalBytes(combinedBytes, totalBytes === 0 && totalEstimatedBytes > 0),
       genres: Array.from(genres).slice(0, 4).join(', '),
+      leadSpecs,
     };
-  }, [resolved.tracks]);
+  }, [es, resolved.tracks]);
 
   const buildSongTextContent = (tracks: Track[]): string => {
     const header = [
@@ -1035,8 +1189,87 @@ export const CollectionDetailView: React.FC<CollectionDetailViewProps> = ({
         </div>
       </div>
 
+      {/* Top Profile Indexation Mode */}
+      <ProfileIndexationBar
+        active={selectMode}
+        mode={indexMode}
+        selectedCount={selectedActionTracks.length}
+        totalCount={filteredTracks.length}
+        indexingBusy={fetchingArtist}
+        accentColor={accentColor}
+        es={es}
+        onToggleActive={() => {
+          const next = !selectMode;
+          setSelectMode(next);
+          setConfirmBulkDelete(false);
+          if (next) {
+            if (indexMode === 'auto') {
+              setSelectedIds(new Set(filteredTracks.map((t) => t.id)));
+              if (target.kind === 'artist' && resolved.tracks.length < 15 && !fetchingArtist) {
+                void fetchMoreArtistTracks(true);
+              }
+            } else {
+              setSelectedIds(new Set());
+            }
+          } else {
+            setSelectedIds(new Set());
+          }
+        }}
+        onModeChange={(nextMode) => {
+          setIndexMode(nextMode);
+          setConfirmBulkDelete(false);
+          if (nextMode === 'auto') {
+            setSelectedIds(new Set(filteredTracks.map((t) => t.id)));
+            if (target.kind === 'artist' && !fetchingArtist) {
+              void fetchMoreArtistTracks(true);
+            }
+          }
+        }}
+        onSelectAll={() => {
+          setConfirmBulkDelete(false);
+          setSelectedIds(new Set(filteredTracks.map((t) => t.id)));
+        }}
+        onSelectNone={() => {
+          setConfirmBulkDelete(false);
+          setSelectedIds(new Set());
+        }}
+        onPlaySelected={() => {
+          if (!selectedActionTracks.length) return;
+          onPlayQueue(selectedActionTracks, 0);
+        }}
+        onShuffleSelected={() => {
+          if (!selectedActionTracks.length) return;
+          onShuffleQueue(selectedActionTracks);
+        }}
+        onAddToQueueSelected={
+          onAddTracksToQueue
+            ? () => {
+                if (!selectedActionTracks.length) return;
+                onAddTracksToQueue(selectedActionTracks);
+              }
+            : undefined
+        }
+        onSavePlaylistSelected={
+          onSaveAsPlaylist
+            ? () => {
+                if (!selectedActionTracks.length) return;
+                onSaveAsPlaylist(
+                  `${resolved.title} · ${es ? 'Selección' : 'Selection'}`,
+                  `${selectedActionTracks.length} ${es ? 'pistas indexadas' : 'indexed tracks'}`,
+                  selectedActionTracks
+                );
+              }
+            : undefined
+        }
+        onDeleteSelected={
+          onRemoveLocalTracks && selectedActionTracks.length > 0
+            ? () => setConfirmBulkDelete(true)
+            : undefined
+        }
+      />
+
       {/* Hero Header */}
-      <section className="rounded-3xl bg-gradient-to-b from-white/[0.06] to-zinc-900/50 border border-white/[0.08] p-4 sm:p-6">
+      <section className="rounded-3xl bg-transparent border border-white/[0.08] p-4 sm:p-6">
         <div className="flex flex-col sm:flex-row sm:items-end gap-4 sm:gap-6">
           <button
             type="button"
@@ -1044,7 +1277,7 @@ export const CollectionDetailView: React.FC<CollectionDetailViewProps> = ({
               () => setCoverDetailsOpen(true),
               () => setCoverDetailsOpen(true)
             )}
-            className={`group relative w-36 h-36 sm:w-44 sm:h-44 mx-auto sm:mx-0 shrink-0 overflow-hidden bg-zinc-950 border border-white/15 shadow-2xl flex items-center justify-center transition-transform active:scale-[0.98] select-none ${
+            className={`group relative w-36 h-36 sm:w-44 sm:h-44 mx-auto sm:mx-0 shrink-0 overflow-hidden bg-zinc-950 border border-white/15 flex items-center justify-center transition-transform active:scale-[0.98] select-none ${
               resolved.isRound ? 'rounded-full' : 'rounded-2xl'
             }`}
             aria-label={es ? 'Ver características y opciones de la carátula' : 'View cover details and options'}
@@ -1284,6 +1517,100 @@ export const CollectionDetailView: React.FC<CollectionDetailViewProps> = ({
         </div>
       </section>
 
+      {/* Artist Recommendations & Biography Overview */}
+      {target.kind === 'artist' &&
+        (artistFocusMeta.relatedArtists.length > 0 ||
+          Boolean(artistFocusMeta.description) ||
+          artistFocusMeta.loading) && (
+          <div className="space-y-4">
+            {artistFocusMeta.relatedArtists.length > 0 && (
+              <section className="space-y-2.5">
+                <div className="flex items-center justify-between px-1">
+                  <h2 className="font-display text-sm uppercase tracking-wider font-semibold text-zinc-300 flex items-center gap-2">
+                    <Users className="w-4 h-4" style={{ color: accentColor }} />
+                    <span>{es ? 'Recomendaciones de artista' : 'Artist recommendations'}</span>
+                  </h2>
+                  <span className="text-xs font-mono-tabular text-zinc-500">
+                    {artistFocusMeta.relatedArtists.length}
+                  </span>
+                </div>
+                <div
+                  data-horizontal-scroll="true"
+                  className="flex items-start gap-3 overflow-x-auto no-scrollbar pb-1 -mx-4 px-4 sm:mx-0 sm:px-0"
+                >
+                  {artistFocusMeta.relatedArtists.map((rel) => (
+                    <button
+                      key={`col_rel_${rel.id}`}
+                      type="button"
+                      onClick={() =>
+                        onOpenTarget({
+                          kind: 'artist',
+                          title: rel.title,
+                          subtitle: rel.subtitle,
+                          cover: rel.cover,
+                          tracks: allTracks.filter(
+                            (t) => normalizeText(t.artist) === normalizeText(rel.title)
+                          ),
+                        })
+                      }
+                      className="w-[86px] shrink-0 flex flex-col items-center gap-1.5 text-center group"
+                    >
+                      <CoverArt
+                        src={rel.cover}
+                        alt={rel.title}
+                        className="w-[74px] h-[74px] border border-white/10 group-hover:border-white/30 shadow-lg"
+                        rounded="rounded-full"
+                      />
+                      <span className="text-xs font-medium text-zinc-200 group-hover:text-white truncate w-full">
+                        {rel.title}
+                      </span>
+                      {rel.subtitle && (
+                        <span className="text-[10px] text-zinc-500 truncate w-full -mt-1">
+                          {rel.subtitle}
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {(artistFocusMeta.description || artistFocusMeta.loading) && (
+              <section className="rounded-2xl bg-[#0e0e10] border border-white/[0.06] p-4 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                    {es ? 'Descripción · Biografía · Acerca de' : 'Description · Biography · About'}
+                  </h2>
+                  {artistFocusMeta.description.length > 200 && (
+                    <button
+                      type="button"
+                      onClick={() => setArtistBioExpanded((v) => !v)}
+                      className="text-xs font-semibold"
+                      style={{ color: accentColor }}
+                    >
+                      {artistBioExpanded ? (es ? 'Ver menos' : 'Show less') : es ? 'Leer más' : 'Read more'}
+                    </button>
+                  )}
+                </div>
+                {artistFocusMeta.loading && !artistFocusMeta.description ? (
+                  <p className="text-xs text-zinc-400 flex items-center gap-2">
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" style={{ color: accentColor }} />
+                    <span>{es ? 'Cargando biografía del artista...' : 'Loading artist biography...'}</span>
+                  </p>
+                ) : (
+                  <p
+                    className={`text-xs sm:text-sm text-zinc-300 whitespace-pre-wrap leading-relaxed ${
+                      artistBioExpanded ? '' : 'line-clamp-4'
+                    }`}
+                  >
+                    {artistFocusMeta.description}
+                  </p>
+                )}
+              </section>
+            )}
+          </div>
+        )}
+
       {/* Artist's Albums Section */}
       {target.kind === 'artist' && artistAlbums.length > 0 && (
         <section className="space-y-3">
@@ -1344,68 +1671,6 @@ export const CollectionDetailView: React.FC<CollectionDetailViewProps> = ({
               {filteredTracks.length} {translate(lang, 'tracks').toLowerCase()}
             </span>
           </div>
-          {onRemoveLocalTracks && filteredTracks.length > 0 && (
-            <div className="flex items-center gap-1.5 shrink-0">
-              {selectMode ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setConfirmBulkDelete(false);
-                      const allMarked =
-                        filteredTracks.length > 0 &&
-                        filteredTracks.every((t) => selectedIds.has(t.id));
-                      if (allMarked) {
-                        setSelectedIds(new Set());
-                      } else {
-                        setSelectedIds(new Set(filteredTracks.map((t) => t.id)));
-                      }
-                    }}
-                    className="min-h-[32px] px-3 rounded-full bg-white/10 hover:bg-white/15 border border-white/15 text-[11px] font-semibold text-white inline-flex items-center gap-1.5"
-                  >
-                    {filteredTracks.length > 0 && filteredTracks.every((t) => selectedIds.has(t.id)) ? (
-                      <>
-                        <CheckSquare className="w-3.5 h-3.5" />
-                        <span>{es ? 'Desmarcar todas' : 'Clear all'}</span>
-                      </>
-                    ) : (
-                      <>
-                        <Square className="w-3.5 h-3.5" />
-                        <span>
-                          {es ? `Marcar todas (${filteredTracks.length})` : `Select all (${filteredTracks.length})`}
-                        </span>
-                      </>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectMode(false);
-                      setSelectedIds(new Set());
-                      setConfirmBulkDelete(false);
-                    }}
-                    className="min-w-[32px] min-h-[32px] rounded-full bg-white/5 hover:bg-white/10 text-zinc-300 flex items-center justify-center"
-                    aria-label={es ? 'Cancelar selección' : 'Cancel selection'}
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectMode(true);
-                    setSelectedIds(new Set());
-                    setConfirmBulkDelete(false);
-                  }}
-                  className="min-h-[32px] px-3 rounded-full bg-white/10 hover:bg-white/15 border border-white/10 text-[11px] font-semibold text-zinc-200 inline-flex items-center gap-1.5"
-                >
-                  <CheckSquare className="w-3.5 h-3.5" />
-                  <span>{es ? 'Seleccionar' : 'Select'}</span>
-                </button>
-              )}
-            </div>
-          )}
         </div>
 
         {selectMode && onRemoveLocalTracks && selectedIds.size > 0 && (
@@ -1648,8 +1913,10 @@ export const CollectionDetailView: React.FC<CollectionDetailViewProps> = ({
         )}
       </section>
 
-      {/* Acerca de section matching reference */}
-      {resolved.tracks.length > 0 && (() => {
+      {/* Acerca de section matching reference + full biography & recommendations */}
+      {(resolved.tracks.length > 0 ||
+        (target.kind === 'artist' &&
+          (Boolean(artistFocusMeta.description) || artistFocusMeta.relatedArtists.length > 0))) && (() => {
         const genres = Array.from(
           new Set(resolved.tracks.map((t) => (t.genre || '').trim()).filter(Boolean))
         ).slice(0, 6);
@@ -1663,12 +1930,61 @@ export const CollectionDetailView: React.FC<CollectionDetailViewProps> = ({
               day: 'numeric',
             })
           : '';
-        if (!genres.length && !year && !sampleYt && !addedLabel) return null;
+        const hasBio = Boolean(artistFocusMeta.description);
+        const hasRecs = target.kind === 'artist' && artistFocusMeta.relatedArtists.length > 0;
+        if (!genres.length && !year && !sampleYt && !addedLabel && !hasBio && !hasRecs) return null;
         return (
           <section className="space-y-4 pt-3 pb-2 px-1">
             <h2 className="font-display text-xl font-semibold text-white">
               {es ? 'Acerca de' : 'About'}
             </h2>
+            {hasBio && (
+              <div className="space-y-2">
+                <p className="text-xs font-medium text-zinc-400">
+                  {es ? 'Biografía / Descripción' : 'Biography / Description'}
+                </p>
+                <div className="px-3.5 py-3 rounded-xl bg-[#0d0e11] border border-white/15 text-xs sm:text-sm text-zinc-200 whitespace-pre-wrap leading-relaxed">
+                  {artistFocusMeta.description}
+                </div>
+              </div>
+            )}
+            {hasRecs && (
+              <div className="space-y-2">
+                <p className="text-xs font-medium text-zinc-400">
+                  {es ? 'Recomendaciones de artista' : 'Artist recommendations'}
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {artistFocusMeta.relatedArtists.slice(0, 12).map((rel) => (
+                    <button
+                      key={`about_rel_${rel.id}`}
+                      type="button"
+                      onClick={() =>
+                        onOpenTarget({
+                          kind: 'artist',
+                          title: rel.title,
+                          subtitle: rel.subtitle,
+                          cover: rel.cover,
+                          tracks: allTracks.filter(
+                            (t) => normalizeText(t.artist) === normalizeText(rel.title)
+                          ),
+                        })
+                      }
+                      className="px-3 py-1.5 rounded-full bg-[#0d0e11] hover:bg-white/10 border border-white/15 text-xs font-medium text-zinc-200 inline-flex items-center gap-2 transition-colors"
+                    >
+                      {rel.cover && (
+                        <img
+                          src={rel.cover}
+                          alt=""
+                          className="w-4 h-4 rounded-full object-cover shrink-0"
+                          referrerPolicy="no-referrer"
+                        />
+                      )}
+                      <span>{rel.title}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             {genres.length > 0 && (
               <div className="space-y-2">
                 <p className="text-xs font-medium text-zinc-400">{es ? 'Géneros' : 'Genres'}</p>
@@ -1686,7 +2002,9 @@ export const CollectionDetailView: React.FC<CollectionDetailViewProps> = ({
             )}
             {sampleYt && (
               <div className="space-y-2">
-                <p className="text-xs font-medium text-zinc-400">{es ? 'Descripción' : 'Description'}</p>
+                <p className="text-xs font-medium text-zinc-400">
+                  {hasBio ? (es ? 'Enlace de referencia' : 'Reference link') : es ? 'Descripción' : 'Description'}
+                </p>
                 <p className="px-3 py-2 rounded-lg bg-[#0d0e11] border border-white/15 text-xs text-zinc-300 truncate font-mono-tabular">
                   {`https://www.youtube.com/watch?v=${sampleYt}`}
                 </p>
@@ -1774,13 +2092,54 @@ export const CollectionDetailView: React.FC<CollectionDetailViewProps> = ({
               </div>
 
               {/* Characteristics */}
+              {collectionStats.leadSpecs && (
+                <CodecFormatBadge
+                  specs={collectionStats.leadSpecs}
+                  accentColor={accentColor}
+                  es={es}
+                  comfortable
+                  className="w-full justify-center"
+                />
+              )}
               <div className="grid grid-cols-2 gap-2.5 rounded-2xl bg-white/[0.04] border border-white/10 p-3 text-xs">
                 <div>
                   <p className="text-[10px] uppercase tracking-wider text-zinc-500">
-                    {translate(lang, 'tracks')}
+                    {es ? 'Códecs' : 'Codecs'}
                   </p>
-                  <p className="font-mono-tabular font-semibold text-white mt-0.5">
-                    {resolved.tracks.length}
+                  <p className="font-mono-tabular font-semibold text-white mt-0.5 truncate">
+                    {collectionStats.codecs}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[10px] uppercase tracking-wider text-zinc-500">
+                    {es ? 'Formatos' : 'Formats'}
+                  </p>
+                  <p className="font-mono-tabular font-semibold text-white mt-0.5 truncate">
+                    {collectionStats.formats}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[10px] uppercase tracking-wider text-zinc-500">
+                    {es ? 'Bits / Bitrate' : 'Bits / Bitrate'}
+                  </p>
+                  <p className="font-mono-tabular font-semibold text-white mt-0.5 truncate">
+                    {collectionStats.bitsBitrate}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[10px] uppercase tracking-wider text-zinc-500">
+                    {es ? 'Frecuencia' : 'Sample rate'}
+                  </p>
+                  <p className="font-mono-tabular font-semibold text-white mt-0.5 truncate">
+                    {collectionStats.sampleRates}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[10px] uppercase tracking-wider text-zinc-500">
+                    {es ? 'Tamaño total' : 'Total size'}
+                  </p>
+                  <p className="font-mono-tabular font-semibold text-white mt-0.5 truncate">
+                    {collectionStats.totalSize}
                   </p>
                 </div>
                 <div>
@@ -1793,17 +2152,17 @@ export const CollectionDetailView: React.FC<CollectionDetailViewProps> = ({
                 </div>
                 <div>
                   <p className="text-[10px] uppercase tracking-wider text-zinc-500">
-                    {es ? 'Fuente' : 'Source'}
+                    {translate(lang, 'tracks')}
                   </p>
-                  <p className="font-semibold text-white mt-0.5 truncate">{collectionStats.sources}</p>
+                  <p className="font-mono-tabular font-semibold text-white mt-0.5">
+                    {resolved.tracks.length}
+                  </p>
                 </div>
                 <div>
                   <p className="text-[10px] uppercase tracking-wider text-zinc-500">
-                    {es ? 'Calidad / Formato' : 'Quality / Format'}
+                    {es ? 'Fuente' : 'Source'}
                   </p>
-                  <p className="font-mono-tabular font-semibold text-white mt-0.5 truncate">
-                    {collectionStats.codecs}
-                  </p>
+                  <p className="font-semibold text-white mt-0.5 truncate">{collectionStats.sources}</p>
                 </div>
                 {(artistAlbums.length > 0 || collectionStats.genres) && (
                   <div className="col-span-2 pt-1 border-t border-white/10 flex flex-wrap gap-x-4 gap-y-1">
